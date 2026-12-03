@@ -76,13 +76,79 @@ const originalConsoleLog = console.log.bind(console);
 const isValidToken = (t) => typeof t === 'string' && t !== 'YOUR_TELEGRAM_BOT_TOKEN_HERE' && t !== 'undefined' && t !== 'null' && t.trim() !== '';
 
 function resolveMainBotToken() {
-    const t = process.env.TELEGRAM_BOT_TOKEN || (db.data && db.data.apiKeys && db.data.apiKeys.botToken) || config.TELEGRAM_BOT_TOKEN || '';
+    const apiKeys = db.data && db.data.apiKeys ? db.data.apiKeys : {};
+    if (apiKeys._botTokenCleared === true) return '';
+    const dbToken = apiKeys.botToken ? String(apiKeys.botToken).replace(/^["']|["']$/g, '').trim() : '';
+    if (dbToken) return dbToken;
+    const t = process.env.TELEGRAM_BOT_TOKEN || config.TELEGRAM_BOT_TOKEN || '';
     return String(t).replace(/^["']|["']$/g, '').trim();
 }
 
 function resolveBackupBotToken() {
-    const t = process.env.BACKUP_BOT_TOKEN || (db.data && db.data.apiKeys && db.data.apiKeys.backupBotToken) || config.BACKUP_BOT_TOKEN || '';
+    const apiKeys = db.data && db.data.apiKeys ? db.data.apiKeys : {};
+    if (apiKeys._backupBotTokenCleared === true) return '';
+    const dbToken = apiKeys.backupBotToken ? String(apiKeys.backupBotToken).replace(/^["']|["']$/g, '').trim() : '';
+    if (dbToken) return dbToken;
+    const t = process.env.BACKUP_BOT_TOKEN || config.BACKUP_BOT_TOKEN || '';
     return String(t).replace(/^["']|["']$/g, '').trim();
+}
+
+// Manage transient per-user bot conversation state (cleared on reload)
+const userState = {};
+
+// Unified Primary Admin ID: DB apiKeys.adminId ALWAYS wins when configured
+function getAdminId() {
+    const dbAdmin = db.data && db.data.apiKeys && db.data.apiKeys.adminId !== undefined
+        ? String(db.data.apiKeys.adminId).trim()
+        : '';
+    if (dbAdmin && dbAdmin !== '0') return dbAdmin;
+    return String(process.env.ADMIN_ID || config.ADMIN_ID || '').trim();
+}
+
+// Strict Main Admin check: ONLY matches current active primary Admin ID
+function isMainAdmin(userId) {
+    if (!userId) return false;
+    const adminIdStr = getAdminId();
+    if (!adminIdStr) return false;
+    return String(userId).trim() === adminIdStr;
+}
+
+// Helper: Check admin authorization (Main Admin OR explicit active Helper Admin)
+function isAdmin(userId) {
+    if (!userId) return false;
+    const uStr = String(userId).trim();
+    if (isMainAdmin(uStr)) return true;
+
+    // Explicit helper admins list (must not be a demoted old admin)
+    if (db.data && Array.isArray(db.data.helperAdmins)) {
+        if (db.data.helperAdmins.some(h => String(h.userId || h).trim() === uStr)) return true;
+    }
+
+    const user = db.data && db.data.users ? db.data.users[uStr] : null;
+    if (user && user.role === 'helper_admin' && user.helperAdminEnabled !== false) {
+        return true;
+    }
+    return false;
+}
+
+function getAdminPanelWebUrl() {
+    const settings = db.getSettings ? db.getSettings() : (db.data?.settings || {});
+    const rawUrl = (db.data?.apiKeys?.miniAppUrl || settings.miniAppUrl || process.env.PUBLIC_URL || 'http://localhost:3000').trim();
+    return `${rawUrl.replace(/\/+$/, '')}/admin`;
+}
+
+// Helper: Check if userbot is fully enabled and configured
+function isUserbotConfigured() {
+    const settings = db.data?.adminSettings?.groupManagement || {};
+    const apiKeys = db.data?.apiKeys || {};
+    if (settings.userbotEnabled === false) return false;
+    if (settings.userbotEnabled === true) return true;
+    return !!(
+        settings.userbotSessionString ||
+        settings.livestreamBotToken ||
+        apiKeys.backupBotToken ||
+        settings.userbotApiId
+    );
 }
 
 // Initialize bot with a proxy to handle re-instantiation and listener persistence
@@ -289,26 +355,49 @@ async function sendBackupBotMenu(chatId) {
     });
 }
 
+let _backupBotTokenActive = '';
+
 async function initBackupBot() {
     let backupToken = resolveBackupBotToken();
     const finalToken = resolveMainBotToken();
 
-    if (backupBotInstance && typeof backupBotInstance.stopPolling === 'function' && backupBotInstance !== global.botInstance) {
+    try {
+        const server = require('./database/server.js');
+        if (typeof server.setBackupBot === 'function') {
+            server.setBackupBot(null);
+        }
+    } catch (e) { }
+
+    if (backupBotInstance) {
         try {
-            console.log('[BACKUP_BOT] Stopping previous backup bot polling...');
-            backupBotInstance.removeAllListeners('message');
-            backupBotInstance.removeAllListeners('callback_query');
-            await backupBotInstance.stopPolling();
+            if (backupBotInstance._backupMsgHandler) {
+                backupBotInstance.removeListener('message', backupBotInstance._backupMsgHandler);
+                backupBotInstance._backupMsgHandler = null;
+            }
+            if (backupBotInstance._backupCbHandler) {
+                backupBotInstance.removeListener('callback_query', backupBotInstance._backupCbHandler);
+                backupBotInstance._backupCbHandler = null;
+            }
+            if (backupBotInstance !== global.botInstance && typeof backupBotInstance.stopPolling === 'function') {
+                console.log('[BACKUP_BOT] Stopping previous backup bot polling...');
+                backupBotInstance.removeAllListeners('message');
+                backupBotInstance.removeAllListeners('callback_query');
+                backupBotInstance.removeAllListeners('polling_error');
+                await backupBotInstance.stopPolling();
+            }
         } catch (e) {
             console.warn('[BACKUP_BOT] Error stopping backup bot polling:', e.message);
         }
     }
     backupBotInstance = null;
+    global.backupBotInstance = null;
+    _backupBotTokenActive = '';
 
     if (isValidToken(backupToken)) {
         if (backupToken === finalToken && global.botInstance) {
-            console.log('[BACKUP_BOT] Backup Bot Token is same as Main Bot Token. Reusing main bot instance.');
+            console.log('[BACKUP_BOT] Backup Bot Token matches Main Bot Token. Reusing main bot instance.');
             backupBotInstance = global.botInstance;
+            _backupBotTokenActive = backupToken;
         } else {
             console.log('[BACKUP_BOT] Verifying Backup Bot token:', backupToken.slice(0, 10) + '...');
             try {
@@ -330,15 +419,18 @@ async function initBackupBot() {
                 });
 
                 try {
-                    await candidateBackup.getMe();
+                    const bMe = await candidateBackup.getMe();
+                    console.log(`✅ [BACKUP_BOT] Verified as @${bMe.username} (ID: ${bMe.id})`);
+                    candidateBackup._botInfo = bMe;
                 } catch (authErr) {
                     console.warn('⚠️ [BACKUP_BOT] Token unauthorized or unreachable (' + authErr.message + '). Backup bot disabled until valid token is provided.');
                     backupBotInstance = null;
                     global.backupBotInstance = null;
-                    return;
+                    return { active: false, shared: false, error: authErr.message };
                 }
 
                 backupBotInstance = candidateBackup;
+                _backupBotTokenActive = backupToken;
                 await backupBotInstance.deleteWebHook().catch(() => {});
                 await backupBotInstance.startPolling({
                     interval: 1000,
@@ -350,16 +442,19 @@ async function initBackupBot() {
                 backupBotInstance = null;
             }
         }
-    } else if (global.botInstance) {
-        // Re-use main bot instance if backup token is not explicitly set
+    } else if (global.botInstance && !(db.data?.apiKeys?._backupBotTokenCleared === true)) {
+        // Re-use main bot instance if backup token is not explicitly set or cleared
         backupBotInstance = global.botInstance;
+        _backupBotTokenActive = finalToken;
     }
 
-    if (!backupBotInstance) return;
+    if (!backupBotInstance) {
+        return { active: false, shared: false };
+    }
 
     global.backupBotInstance = backupBotInstance;
 
-    // Ensure clean listener binding to prevent duplication
+    // Clear listeners on dedicated instance (never clear main bot's listeners!)
     if (backupBotInstance !== global.botInstance) {
         backupBotInstance.removeAllListeners('message');
         backupBotInstance.removeAllListeners('callback_query');
@@ -372,19 +467,21 @@ async function initBackupBot() {
         }
     } catch (e) { }
 
-    // Register /start, /menu, /download, /stats in Telegram menu
-    try {
-        if (typeof backupBotInstance.setMyCommands === 'function') {
-            backupBotInstance.setMyCommands([
-                { command: 'start', description: 'Open Backup & Database Panel' },
-                { command: 'menu', description: 'Show Main Menu' },
-                { command: 'download', description: 'Download DB Backup File' },
-                { command: 'stats', description: 'View System Statistics' }
-            ]).catch(() => {});
-        }
-    } catch (e) {}
+    // Register /start, /menu, /download, /stats in Telegram menu (for dedicated backup bot)
+    if (backupBotInstance !== global.botInstance) {
+        try {
+            if (typeof backupBotInstance.setMyCommands === 'function') {
+                backupBotInstance.setMyCommands([
+                    { command: 'start', description: 'Open Backup & Database Panel' },
+                    { command: 'menu', description: 'Show Main Menu' },
+                    { command: 'download', description: 'Download DB Backup File' },
+                    { command: 'stats', description: 'View System Statistics' }
+                ]).catch(() => {});
+            }
+        } catch (e) {}
+    }
 
-    backupBotInstance.on('message', async (msg) => {
+    const onBackupMessage = async (msg) => {
         if (!msg || !msg.chat) return;
         const chatId = msg.chat.id;
         const userId = msg.from ? msg.from.id : chatId;
@@ -392,18 +489,27 @@ async function initBackupBot() {
         const rawCmd = text ? text.split(' ')[0].split('@')[0].toLowerCase() : '';
         console.log(`[BACKUP_BOT] Received message from chatId ${chatId}, userId ${userId}: "${text}" (cmd: "${rawCmd}")`);
 
-        // Handle Master Admin binding if not set or default or on /claim /bind
+        // Only allow initial /claim binding if NO valid Admin ID is currently configured
         let currentAdminId = getAdminId();
-        if (!currentAdminId || currentAdminId === '8125978050' || currentAdminId === '0' || rawCmd === '/claim' || rawCmd === '/bind') {
+        if ((!currentAdminId || currentAdminId === '0') && (rawCmd === '/claim' || rawCmd === '/bind')) {
             if (!db.data.apiKeys) db.data.apiKeys = {};
             db.data.apiKeys.adminId = String(userId);
-            db.save(true);
+            config.ADMIN_ID = String(userId);
+            config.BACKUP_CHAT_ID = String(userId);
+            process.env.ADMIN_ID = String(userId);
+            const claimedUser = db.getUser(userId);
+            if (claimedUser) {
+                claimedUser.role = 'admin';
+                claimedUser.verified = true;
+                claimedUser.adminVerified = true;
+                await db.updateUser(claimedUser);
+            }
+            await db.save(true);
             currentAdminId = String(userId);
             await backupBotInstance.sendMessage(chatId, '👑 <b>Master Admin Registered!</b>\n\nYour Telegram User ID <code>' + userId + '</code> has been saved as Master Administrator.', { parse_mode: 'HTML' }).catch(() => {});
         } else if (!isAdmin(userId)) {
-            // Only respond to non-admins if this is a separate backup bot (not the main bot)
             if (backupBotInstance !== global.botInstance || rawCmd === '/backup') {
-                await backupBotInstance.sendMessage(chatId, '⚠️ <b>Access Denied</b>\n\nThis Backup & Database Management Bot is strictly reserved for Administrators.\n\nYour Telegram User ID: <code>' + userId + '</code>\nMaster Admin ID: <code>' + currentAdminId + '</code>\n\n<i>(Type /claim to register your ID as Master Admin if configured in settings).</i>', { parse_mode: 'HTML' }).catch(() => {});
+                await backupBotInstance.sendMessage(chatId, '⚠️ <b>Access Denied</b>\n\nThis Backup & Database Management Bot is strictly reserved for Administrators.\n\nYour Telegram User ID: <code>' + userId + '</code>', { parse_mode: 'HTML' }).catch(() => {});
             }
             return;
         }
@@ -414,17 +520,17 @@ async function initBackupBot() {
 
         // Direct commands
         if (rawCmd === '/download') {
-            if (fs.existsSync(dbPath)) {
-                await backupBotInstance.sendDocument(chatId, fs.createReadStream(dbPath), {
-                    caption: '📦 <b>Database Backup File</b>\n\nGenerated: ' + new Date().toLocaleString() + '\nUsers: ' + Object.keys(db.data?.users || {}).length,
-                    parse_mode: 'HTML'
-                }, {
-                    filename: 'database_backup.json',
-                    contentType: 'application/json'
-                }).catch(e => backupBotInstance.sendMessage(chatId, '❌ Error: ' + e.message));
-            } else {
-                await backupBotInstance.sendMessage(chatId, '❌ Database file not found on disk.');
-            }
+            try { await db.save(true); } catch (e) {}
+            const payloadBuf = fs.existsSync(dbPath)
+                ? fs.readFileSync(dbPath)
+                : Buffer.from(JSON.stringify(db.data || {}, null, 2), 'utf8');
+            await backupBotInstance.sendDocument(chatId, payloadBuf, {
+                caption: '📦 <b>Database Backup File</b>\n\nGenerated: ' + new Date().toLocaleString() + '\nUsers: ' + Object.keys(db.data?.users || {}).length,
+                parse_mode: 'HTML'
+            }, {
+                filename: 'database_backup.json',
+                contentType: 'application/json'
+            }).catch(e => backupBotInstance.sendMessage(chatId, '❌ Error: ' + e.message));
             return;
         }
 
@@ -445,8 +551,8 @@ async function initBackupBot() {
         if (msg.document && msg.document.file_name && msg.document.file_name.endsWith('.json')) {
             try {
                 const fileLink = await backupBotInstance.getFileLink(msg.document.file_id);
-                const fetch = globalThis.fetch || require('node-fetch');
-                const res = await fetch(fileLink);
+                const fetchFn = globalThis.fetch || require('node-fetch');
+                const res = await fetchFn(fileLink);
                 const fileContent = await res.text();
                 const parsed = JSON.parse(fileContent);
                 if (!parsed.users && !parsed.apiKeys && !parsed.adminSettings) {
@@ -464,27 +570,28 @@ async function initBackupBot() {
                 });
                 return;
             } catch (e) {
-                await backupBotInstance.sendMessage(chatId, '❌ <b>Restore Failed</b>: Error parsing uploaded JSON file: ' + e.message, { parse_mode: 'HTML' });
+                await backupBotInstance.sendMessage(chatId, '❌ <b>Restore Failed</b>: Error parsing uploaded JSON file: ' + escapeHtml(e.message), { parse_mode: 'HTML' });
                 return;
             }
         }
 
-        // If main bot is backup bot, only trigger on specific commands or /backup
-        if (backupBotInstance === global.botInstance && rawCmd !== '/backup' && rawCmd !== '/download' && rawCmd !== '/stats' && rawCmd !== '/start' && rawCmd !== '/menu') {
+        // If main bot is backup bot, only trigger on specific backup commands
+        if (backupBotInstance === global.botInstance && rawCmd !== '/backup' && rawCmd !== '/download' && rawCmd !== '/stats') {
             return;
         }
 
         // Show main backup menu for /start, /menu, /help, /backup, or any message on dedicated backup bot
         await sendBackupBotMenu(chatId);
-    });
+    };
 
-    backupBotInstance.on('callback_query', async (query) => {
+    const onBackupCallback = async (query) => {
         const chatId = query.message?.chat?.id;
         const userId = query.from?.id;
         const data = query.data;
+        if (!data || !String(data).startsWith('backup_')) return;
 
         if (!isAdmin(userId)) {
-            await backupBotInstance.answerCallbackQuery(query.id, { text: '⚠️ Admin access required', show_alert: true });
+            await backupBotInstance.answerCallbackQuery(query.id, { text: '⚠️ Admin access required', show_alert: true }).catch(() => {});
             return;
         }
 
@@ -496,19 +603,19 @@ async function initBackupBot() {
 
         if (data === 'backup_download') {
             try {
-                if (fs.existsSync(dbPath)) {
-                    await backupBotInstance.sendDocument(chatId, fs.createReadStream(dbPath), {
-                        caption: '📦 <b>Database Backup File</b>\n\nGenerated: ' + new Date().toLocaleString() + '\nUsers: ' + Object.keys(db.data?.users || {}).length,
-                        parse_mode: 'HTML'
-                    }, {
-                        filename: 'database_backup.json',
-                        contentType: 'application/json'
-                    });
-                } else {
-                    await backupBotInstance.sendMessage(chatId, '❌ Database file not found on disk.');
-                }
+                await db.save(true).catch(() => {});
+                const payloadBuf = fs.existsSync(dbPath)
+                    ? fs.readFileSync(dbPath)
+                    : Buffer.from(JSON.stringify(db.data || {}, null, 2), 'utf8');
+                await backupBotInstance.sendDocument(chatId, payloadBuf, {
+                    caption: '📦 <b>Database Backup File</b>\n\nGenerated: ' + new Date().toLocaleString() + '\nUsers: ' + Object.keys(db.data?.users || {}).length,
+                    parse_mode: 'HTML'
+                }, {
+                    filename: 'database_backup.json',
+                    contentType: 'application/json'
+                });
             } catch (e) {
-                await backupBotInstance.sendMessage(chatId, '❌ Error sending backup document: ' + e.message);
+                await backupBotInstance.sendMessage(chatId, '❌ Error sending backup document: ' + e.message).catch(() => {});
             }
         } else if (data === 'backup_stats') {
             const dbSize = fs.existsSync(dbPath) ? (fs.statSync(dbPath).size / 1024).toFixed(2) : '0';
@@ -519,16 +626,16 @@ async function initBackupBot() {
                 '⚙️ <b>Admin ID:</b> <code>' + getAdminId() + '</code>\n' +
                 '⏱️ <b>Uptime:</b> ' + Math.floor(process.uptime() / 60) + ' minutes\n' +
                 '🟢 <b>Status:</b> Operational';
-            await backupBotInstance.sendMessage(chatId, statsMsg, { parse_mode: 'HTML' });
+            await backupBotInstance.sendMessage(chatId, statsMsg, { parse_mode: 'HTML' }).catch(() => {});
         } else if (data === 'backup_users_summary') {
             const users = Object.values(db.data?.users || {});
-            const activeUsers = users.filter(u => (u.balance || 0) > 0 || (u.credits || 0) > 0).length;
+            const activeUsers = users.filter(u => (u.balance || 0) > 0 || (u.credits || 0) > 0 || (u.usd || 0) > 0).length;
             const bannedUsers = users.filter(u => u.banned).length;
             const msg = '👥 <b>Users Summary</b>\n\n' +
                 '• Total Registered: <b>' + users.length + '</b>\n' +
                 '• Active (with balance): <b>' + activeUsers + '</b>\n' +
                 '• Banned: <b>' + bannedUsers + '</b>';
-            await backupBotInstance.sendMessage(chatId, msg, { parse_mode: 'HTML' });
+            await backupBotInstance.sendMessage(chatId, msg, { parse_mode: 'HTML' }).catch(() => {});
         } else if (data === 'backup_clean_menu') {
             const cleanMsg = '🗑️ <b>Data Cleanup & Maintenance Menu</b>\n\nSelect an operation:';
             const cleanKb = {
@@ -537,39 +644,61 @@ async function initBackupBot() {
                     [{ text: '🔙 Back to Menu', callback_data: 'backup_main_menu' }]
                 ]
             };
-            await backupBotInstance.sendMessage(chatId, cleanMsg, { parse_mode: 'HTML', reply_markup: cleanKb });
+            await backupBotInstance.sendMessage(chatId, cleanMsg, { parse_mode: 'HTML', reply_markup: cleanKb }).catch(() => {});
         } else if (data === 'backup_main_menu') {
             await sendBackupBotMenu(chatId);
         } else if (data === 'backup_clear_temp') {
             if (db.data.serverLogs) db.data.serverLogs = [];
             if (db.data.mailSessions) db.data.mailSessions = {};
-            db.save();
-            await backupBotInstance.sendMessage(chatId, '✅ <b>Temporary logs and sessions cleared successfully.</b>', { parse_mode: 'HTML' });
+            await db.save(true);
+            await backupBotInstance.sendMessage(chatId, '✅ <b>Temporary logs and sessions cleared successfully.</b>', { parse_mode: 'HTML' }).catch(() => {});
         } else if (data === 'backup_reload') {
             db.load();
             await reloadBotInstance();
-            await backupBotInstance.sendMessage(chatId, '🔄 <b>System reloaded from disk and bot instances restarted.</b>', { parse_mode: 'HTML' });
+            await backupBotInstance.sendMessage(chatId, '🔄 <b>System reloaded from disk and bot instances restarted.</b>', { parse_mode: 'HTML' }).catch(() => {});
         } else if (data === 'backup_confirm_restore') {
             if (global._pendingDbRestore) {
                 if (fs.existsSync(dbPath)) {
                     try {
-                        if (!fs.existsSync('./backups')) fs.mkdirSync('./backups');
+                        if (!fs.existsSync('./backups')) fs.mkdirSync('./backups', { recursive: true });
                         fs.copyFileSync(dbPath, './backups/pre_restore_' + Date.now() + '.json');
                     } catch (e) { }
                 }
                 db.data = global._pendingDbRestore;
-                db.save();
-                db.load();
                 global._pendingDbRestore = null;
-                await backupBotInstance.sendMessage(chatId, '✅ <b>Database Restored Successfully!</b> System state updated.', { parse_mode: 'HTML' });
+                if (db.data && db.data.adminSettings) {
+                    const crypto = require('crypto');
+                    db.data.adminSettings._sessionSecret = crypto.randomBytes(32).toString('hex');
+                }
+                await db.save(true);
+                db.load();
+                const restoredAdmin = getAdminId();
+                if (restoredAdmin) {
+                    config.ADMIN_ID = restoredAdmin;
+                    config.BACKUP_CHAT_ID = restoredAdmin;
+                    process.env.ADMIN_ID = restoredAdmin;
+                }
+                await backupBotInstance.sendMessage(chatId, '✅ <b>Database Restored Successfully!</b> Reloading bot instances...', { parse_mode: 'HTML' }).catch(() => {});
+                await reloadBotInstance();
             } else {
-                await backupBotInstance.sendMessage(chatId, '⚠️ No pending restore file found. Please upload a .json backup file first.');
+                await backupBotInstance.sendMessage(chatId, '⚠️ No pending restore file found. Please upload a .json backup file first.').catch(() => {});
             }
         } else if (data === 'backup_cancel_restore') {
             global._pendingDbRestore = null;
-            await backupBotInstance.sendMessage(chatId, '❌ Database restore cancelled.');
+            await backupBotInstance.sendMessage(chatId, '❌ Database restore cancelled.').catch(() => {});
         }
-    });
+    };
+
+    backupBotInstance._backupMsgHandler = onBackupMessage;
+    backupBotInstance._backupCbHandler = onBackupCallback;
+    backupBotInstance.on('message', onBackupMessage);
+    backupBotInstance.on('callback_query', onBackupCallback);
+
+    return {
+        active: true,
+        shared: backupBotInstance === global.botInstance,
+        username: backupBotInstance._botInfo ? backupBotInstance._botInfo.username : null
+    };
 }
 
 async function initAssistantBot() {
@@ -735,42 +864,61 @@ async function initAssistantBot() {
 // Function to initialize or reload bot dynamically
 async function reloadBotInstance() {
     console.log("🔄 Reloading Telegram Bot instance...");
+    // Clear transient caches and pending states when switching bots/admin
+    Object.keys(userState).forEach(k => delete userState[k]);
+    global._pendingDbRestore = null;
+    if (bot && bot._recentMessages) bot._recentMessages.clear();
+
     try {
-        if (bot && typeof bot.stopPolling === 'function') {
-            console.log("🛑 Stopping existing bot polling...");
-            await bot.stopPolling();
+        const oldReal = _realBot;
+        if (oldReal) {
+            if (typeof oldReal.removeAllListeners === 'function') {
+                oldReal.removeAllListeners('message');
+                oldReal.removeAllListeners('callback_query');
+                oldReal.removeAllListeners('channel_post');
+                oldReal.removeAllListeners('polling_error');
+                oldReal.removeAllListeners('chat_member');
+                oldReal.removeAllListeners('my_chat_member');
+                oldReal.removeAllListeners('chat_join_request');
+                oldReal.removeAllListeners('document');
+            }
+            if (typeof oldReal.stopPolling === 'function') {
+                console.log("🛑 Stopping existing bot polling...");
+                await oldReal.stopPolling();
+            }
         }
     } catch (e) {
         console.warn("⚠️ Error stopping bot polling:", e.message);
     }
 
+    bot.instance = null;
+    global.botInstance = null;
+    try {
+        const server = require('./database/server.js');
+        if (server && typeof server.setBot === 'function') server.setBot(null);
+    } catch (e) {}
+
     const finalToken = resolveMainBotToken();
-    
+    const mainStatus = { active: false, username: null, error: null };
+
     if (isValidToken(finalToken)) {
         console.log("🔑 Bot Token found. Verifying credentials with Telegram before starting...");
-        
-        // Apply Proxy if enabled
+
         if (config.USE_PROXY && config.PROXY_URL) {
             console.log(`🌐 Using Proxy for Bot Connection: ${config.PROXY_URL}`);
             if (config.PROXY_URL.startsWith('socks')) {
                 if (SocksProxyAgent) {
-                    botOptions.request = {
-                        agent: new SocksProxyAgent(config.PROXY_URL)
-                    };
+                    botOptions.request = { agent: new SocksProxyAgent(config.PROXY_URL) };
                 } else {
-                    console.warn('⚠️ SOCKS proxy configured but socks-proxy-agent is not installed. Run: npm install socks-proxy-agent');
+                    console.warn('⚠️ SOCKS proxy configured but socks-proxy-agent is not installed.');
                 }
             } else {
-                botOptions.request = {
-                    proxy: config.PROXY_URL
-                };
+                botOptions.request = { proxy: config.PROXY_URL };
             }
         }
 
-        
         const newBot = new TelegramBot(finalToken, botOptions);
 
-        // Attach early polling_error protection before polling ever starts
         newBot.on('polling_error', (err) => {
             const msg = err?.message || '';
             if (msg.includes('404') || msg.includes('401') || msg.includes('Unauthorized') || msg.includes('Not Found')) {
@@ -780,25 +928,27 @@ async function reloadBotInstance() {
             }
         });
 
-        // Pre-validate token BEFORE exposing newBot globally or starting polling
         let botInfo = null;
         try {
             botInfo = await newBot.getMe();
+            mainStatus.username = botInfo.username;
             console.log(`✅ [MAIN_BOT] Verified as @${botInfo.username} (ID: ${botInfo.id})`);
         } catch (authErr) {
             const msg = authErr?.message || String(authErr);
             const isAuthErr = /401|404|unauthorized|not found/i.test(msg);
             if (isAuthErr) {
                 console.warn(`⚠️ [MAIN_BOT] Telegram Bot Token rejected (${msg}). Bot polling paused — update a valid Bot Token in Admin Settings to enable Telegram bot features.`);
+                mainStatus.error = msg;
                 bot.instance = null;
                 global.botInstance = null;
                 await initAssistantBot();
-                await initBackupBot();
-                return;
+                const backupStatus = await initBackupBot();
+                global._botStatus = { main: mainStatus, backup: backupStatus || { active: false } };
+                return global._botStatus;
             }
             console.warn(`⚠️ [MAIN_BOT] Initial getMe check failed (${msg}); continuing cautiously.`);
         }
-        
+
         // ==================== MIDDLEWARE FOR MANDATORY JOIN ====================
         const oldProcessUpdate = newBot.processUpdate.bind(newBot);
         newBot.processUpdate = async (update) => {
@@ -810,7 +960,7 @@ async function reloadBotInstance() {
                     }
                     const userId = msg.from.id;
                     const user = db.getUser(userId);
-                    const isVerified = user && (user.verified === true || user.adminVerified === true || user.verifiedByAdmin === true);
+                    const isVerified = isAdmin(userId) || (user && (user.verified === true || user.adminVerified === true || user.verifiedByAdmin === true));
                     if (!shouldSkipMembershipCheck() && !isVerified) {
                         const membership = await checkMembership(userId);
                         if (!membership.channel || !membership.group) {
@@ -819,7 +969,7 @@ async function reloadBotInstance() {
                                 db.updateUser(user);
                             }
                             showMandatoryJoin(userId, membership);
-                            return; // Drop update
+                            return;
                         } else if (user && !user.verified) {
                             user.verified = true;
                             user.verifiedAt = new Date().toISOString();
@@ -830,7 +980,7 @@ async function reloadBotInstance() {
                     const query = update.callback_query;
                     const userId = query.from.id;
                     const user = db.getUser(userId);
-                    const isVerified = user && (user.verified === true || user.adminVerified === true || user.verifiedByAdmin === true);
+                    const isVerified = isAdmin(userId) || (user && (user.verified === true || user.adminVerified === true || user.verifiedByAdmin === true));
                     if (!shouldSkipMembershipCheck() && !isVerified) {
                         const membership = await checkMembership(userId);
                         if (!membership.channel || !membership.group) {
@@ -843,7 +993,7 @@ async function reloadBotInstance() {
                                 text: "⚠️ Please join required communities first!",
                                 show_alert: true
                             }).catch(() => {});
-                            return; // Drop update
+                            return;
                         } else if (user && !user.verified) {
                             user.verified = true;
                             user.verifiedAt = new Date().toISOString();
@@ -860,37 +1010,36 @@ async function reloadBotInstance() {
         bot.instance = newBot;
         global.botInstance = newBot;
 
-        // Inject bot into web server
         try {
             const server = require('./database/server.js');
             if (server && typeof server.setBot === 'function') {
                 server.setBot(newBot);
                 console.log('✅ Bot instance successfully injected into database/server.js');
-            } else {
-                console.warn('⚠️ server.setBot is not available yet');
             }
         } catch (e) {
             console.error('⚠️ [ERROR] Failed to set bot in server:', e.message);
         }
 
-        // Register listeners BEFORE starting polling so polling_error is always caught
         setupBotListeners();
 
         try {
+            await newBot.deleteWebHook().catch(() => {});
             await newBot.startPolling();
+            mainStatus.active = true;
             console.log('✅ Fresh Bot is now polling messages.');
         } catch (pollingErr) {
+            mainStatus.error = pollingErr.message;
             console.warn('⚠️ Failed to start polling on fresh bot:', pollingErr.message);
         }
     } else {
-        console.warn('⚠️ WARNING: TELEGRAM_BOT_TOKEN is missing or invalid in both ENV and DB. Bot functionality will be disabled.');
-        bot.instance = null;
-        global.botInstance = null;
+        console.warn('⚠️ WARNING: TELEGRAM_BOT_TOKEN is missing or cleared. Bot functionality disabled.');
+        mainStatus.error = 'Missing or cleared Bot Token';
     }
 
-    // Reload assistant bot & backup bot if configured (after global.botInstance is populated)
     await initAssistantBot();
-    await initBackupBot();
+    const backupStatus = await initBackupBot();
+    global._botStatus = { main: mainStatus, backup: backupStatus || { active: false } };
+    return global._botStatus;
 }
 global.reloadBotInstance = reloadBotInstance;
 
@@ -1666,68 +1815,7 @@ bot.on('message', async (msg) => {
 process.on('unhandledRejection', (e) => { console.error('unhandledRejection:', e); });
 process.on('uncaughtException', (e) => { console.error('uncaughtException:', e); });
 
-// Manage State 
-const userState = {};
-
-// Helper: Get Unified Admin ID
-function getAdminId() {
-    return db.data?.apiKeys?.adminId || config.ADMIN_ID;
-}
-
-// Helper: Check authorization (strictly restricted to follow only one main admin ID per request)
-function isAdmin(userId) {
-    if (!userId) return false;
-    const uStr = String(userId);
-    const adminIdStr = String(getAdminId() || '');
-    if (uStr === adminIdStr) return true;
-    if (config.ADMIN_ID && uStr === String(config.ADMIN_ID)) return true;
-    if (process.env.ADMIN_ID && uStr === String(process.env.ADMIN_ID)) return true;
-    if (config.BACKUP_CHAT_ID && uStr === String(config.BACKUP_CHAT_ID)) return true;
-    if (db.data?.adminSettings?.dbBackupChatId && uStr === String(db.data.adminSettings.dbBackupChatId)) return true;
-
-    // Check helper admins list
-    if (db.data?.helperAdmins && Array.isArray(db.data.helperAdmins)) {
-        if (db.data.helperAdmins.some(h => String(h.userId || h) === uStr)) return true;
-    }
-
-    // Also check database user role/verified status as backup
-    const user = db.getUser(userId);
-    if (user && (user.role === 'admin' || user.role === 'superadmin' || user.adminVerified === true || user.role === 'helper_admin')) {
-        return true;
-    }
-    return false;
-}
-
-// Helper: Check if userbot is fully enabled and configured
-function isUserbotConfigured() {
-    const settings = db.data?.adminSettings?.groupManagement || {};
-    const apiKeys = db.data?.apiKeys || {};
-    if (settings.userbotEnabled === false) return false;
-    if (settings.userbotEnabled === true) return true;
-    return !!(
-        settings.userbotSessionString ||
-        settings.livestreamBotToken ||
-        apiKeys.backupBotToken ||
-        settings.userbotApiId
-    );
-}
-
-// ✅ NEW: Check if user is main admin (not helper)
-function isMainAdmin(userId) {
-    if (!userId) return false;
-    const uStr = String(userId);
-    const adminIdStr = String(getAdminId() || '');
-    if (uStr === adminIdStr) return true;
-    if (config.ADMIN_ID && uStr === String(config.ADMIN_ID)) return true;
-    if (process.env.ADMIN_ID && uStr === String(process.env.ADMIN_ID)) return true;
-    if (config.BACKUP_CHAT_ID && uStr === String(config.BACKUP_CHAT_ID)) return true;
-
-    const user = db.getUser(userId);
-    if (user && (user.role === 'admin' || user.role === 'superadmin' || user.adminVerified === true)) {
-        return true;
-    }
-    return false;
-}
+// Admin & state helpers are defined at top-level scope in bot.js so reload/backup/handlers share live state cleanly.
 
 // Helper: Generate user authentication token for web panel
 function generateUserAuthToken(userId) {
@@ -2407,8 +2495,7 @@ bot.onText(/\/admin/, async (msg) => {
         return;
     }
 
-    const publicUrl = (process.env.PUBLIC_URL || `http://localhost:3000`).trim();
-    const adminUrl = `${publicUrl}/admin`;
+    const adminUrl = getAdminPanelWebUrl();
 
     const adminText = `👑 *Admin Panel Access*\n\n` +
         `Hello Admin *${username}*!\n\n` +
@@ -2497,8 +2584,7 @@ async function sendAdminSessionMenu(chatId, messageId) {
         `📋 **Active Playlist:** \`${state.activePlaylist}\`\n\n` +
         `*Choose an action below to control the Assistant:*`;
 
-    const publicUrl = (process.env.PUBLIC_URL || `http://localhost:3000`).trim();
-    const adminUrl = `${publicUrl}/admin`;
+    const adminUrl = getAdminPanelWebUrl();
 
     const inlineKeyboard = [
         [
@@ -2631,8 +2717,7 @@ bot.on('message', async (msg) => {
 
     // 2. Process text-based commands
     if (text === 'admin' || text === '/admin') {
-        const publicUrl = (process.env.PUBLIC_URL || db.data?.apiKeys?.miniAppUrl || `http://localhost:3000`).trim();
-        const adminUrl = `${publicUrl}/admin`;
+        const adminUrl = getAdminPanelWebUrl();
         const adminText = `👑 *Admin Control Panel*\n\n` +
             `Hello Admin! Welcome to the Management Hub.\n\n` +
             `🚀 *Tap the button below to open the admin panel interface:*`;
@@ -2734,7 +2819,7 @@ async function sendMainMenu(chatId, user, msgFrom) {
     ];
 
     if (isAdmin(chatId)) {
-        const adminUrl = `${miniAppUrl}/admin`;
+        const adminUrl = getAdminPanelWebUrl();
         inlineRows.push([
             { text: '🛠️ Admin Session', callback_data: 'admin_session_menu' },
             { text: '👑 Admin Panel', web_app: { url: adminUrl } }
@@ -4514,8 +4599,7 @@ bot.on('callback_query', async (query) => {
 
             const msg = `⚙️ <b>Admin Panel</b>\n\nManage your bot from here:`;
 
-            const publicUrl = (process.env.PUBLIC_URL || `http://localhost:3000`).trim();
-            const adminUrl = `${publicUrl}/admin`;
+            const adminUrl = getAdminPanelWebUrl();
 
             bot.sendMessage(chatId, msg, {
                 parse_mode: 'HTML',
@@ -5055,6 +5139,11 @@ async function handleBotHostingDocumentUpload(msg) {
 
         const blockedExts = ['.jpg', '.jpeg', '.png', '.gif', '.mp4', '.mp3', '.avi', '.mkv', '.pdf', '.docx', '.xlsx'];
         if (blockedExts.includes(ext)) return; // Ignore non-code media silently
+
+        // Do not intercept database backup restore JSON files uploaded by main admin when backup bot shares main instance
+        if (ext === '.json' && isMainAdmin(msg.from.id) && backupBotInstance === global.botInstance && (fileName.toLowerCase().includes('backup') || fileName.toLowerCase().includes('database'))) {
+            return;
+        }
 
         // Auto-create pending upload state if not exists
         if (!db.data.botHosting) db.data.botHosting = { bots: {}, servers: [], pendingUploads: {} };

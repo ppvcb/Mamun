@@ -264,8 +264,8 @@
             padding: 12px 12px 120px 12px !important;
             box-sizing: border-box !important;
             width: 100% !important;
-            height: calc(100dvh - 62px) !important;
-            max-height: calc(100dvh - 62px) !important;
+            height: calc(100dvh - 76px - env(safe-area-inset-top, 0px)) !important;
+            max-height: calc(100dvh - 76px - env(safe-area-inset-top, 0px)) !important;
             overflow-y: auto !important;
             overflow-x: hidden !important;
             -webkit-overflow-scrolling: touch !important;
@@ -421,11 +421,15 @@
         /* Constrain Fixed Elements */
         .sticky-header-container {
             position: absolute !important;
-            top: 0 !important;
-            left: 0 !important;
-            right: 0 !important;
-            width: 100% !important;
-            max-width: 450px !important;
+            top: calc(14px + env(safe-area-inset-top, 0px)) !important;
+            left: 14px !important;
+            right: 14px !important;
+            width: auto !important;
+            max-width: calc(450px - 28px) !important;
+            margin: 0 !important;
+            padding: 4px 12px !important;
+            min-height: 52px !important;
+            border-radius: 28px !important;
             z-index: 9000 !important;
         }
 
@@ -442,12 +446,12 @@
             left: 50% !important;
             transform: translateX(-50%) !important;
             width: 92% !important;
-            max-width: 380px !important;
-            height: 56px !important;
-            background: rgba(30, 14, 7, 0.45) !important;
+            max-width: 390px !important;
+            height: 66px !important;
+            background: rgba(30, 14, 7, 0.52) !important;
             backdrop-filter: blur(35px) !important;
             -webkit-backdrop-filter: blur(35px) !important;
-            border-radius: 28px !important;
+            border-radius: 33px !important;
             border: 1px solid rgba(255, 255, 255, 0.15) !important;
             display: flex;
             /* JS controls this — shown on main tabs, hidden on admin */
@@ -455,8 +459,8 @@
             align-items: center !important;
             z-index: 9500 !important;
             pointer-events: auto !important;
-            padding: 0 6px !important;
-            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+            padding: 0 10px !important;
+            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
         }
 
         /* Nav Items with label */
@@ -465,15 +469,15 @@
             flex-direction: column !important;
             justify-content: center !important;
             align-items: center !important;
-            gap: 2px !important;
-            width: 44px !important;
-            height: 48px !important;
-            border-radius: 14px !important;
+            gap: 4px !important;
+            width: 56px !important;
+            height: 50px !important;
+            border-radius: 16px !important;
             cursor: pointer !important;
             pointer-events: auto !important;
             touch-action: manipulation !important;
             -webkit-tap-highlight-color: transparent !important;
-            color: #666 !important;
+            color: #777 !important;
             transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
             background: transparent !important;
             border: none !important;
@@ -482,7 +486,7 @@
         }
 
         .nav-item i {
-            font-size: 18px !important;
+            font-size: 19px !important;
             line-height: 1 !important;
         }
 
@@ -490,11 +494,15 @@
         .nav-item svg {
             fill: currentColor !important;
             flex-shrink: 0 !important;
+            width: 20px !important;
+            height: 20px !important;
         }
 
         .nav-center svg {
             fill: currentColor !important;
             flex-shrink: 0 !important;
+            width: 24px !important;
+            height: 24px !important;
         }
 
         .nav-item.active svg {
@@ -502,21 +510,21 @@
         }
 
         .nav-label {
-            font-size: 9px !important;
-            font-weight: 700 !important;
-            letter-spacing: 0.5px !important;
+            font-size: 9.5px !important;
+            font-weight: 800 !important;
+            letter-spacing: 0.4px !important;
             text-transform: uppercase !important;
-            color: #666 !important;
+            color: #777 !important;
             transition: color 0.3s !important;
         }
 
-        /* Center Nav Button */
+        /* Center Nav Button - Elevated Shop FAB */
         .nav-center {
             display: flex !important;
             justify-content: center !important;
             align-items: center !important;
-            width: 48px !important;
-            height: 48px !important;
+            width: 58px !important;
+            height: 58px !important;
             border-radius: 50% !important;
             cursor: pointer !important;
             pointer-events: auto !important;
@@ -525,22 +533,24 @@
             background: linear-gradient(135deg, #fbbf24, #f59e0b) !important;
             color: #000 !important;
             transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
-            box-shadow: 0 4px 15px rgba(251, 191, 36, 0.3) !important;
-            margin-top: -12px !important;
+            box-shadow: 0 6px 20px rgba(251, 191, 36, 0.42) !important;
+            margin-top: -36px !important;
             border: 4px solid #1e0e07 !important;
+            position: relative !important;
+            z-index: 2 !important;
         }
 
         .nav-center i {
-            font-size: 18px !important;
+            font-size: 20px !important;
         }
 
         /* Active State - Subtle dark brown tint with yellow text */
         .nav-item.active {
-            background: rgba(251, 191, 36, 0.12) !important;
+            background: rgba(251, 191, 36, 0.14) !important;
             color: #fbbf24 !important;
             transform: translateY(0) !important;
             box-shadow: none !important;
-            border-radius: 14px !important;
+            border-radius: 16px !important;
         }
 
         .nav-item.active i,
@@ -551,8 +561,8 @@
         }
 
         .nav-center.active {
-            transform: scale(1.05) !important;
-            box-shadow: 0 6px 20px rgba(251, 191, 36, 0.5) !important;
+            transform: scale(1.06) !important;
+            box-shadow: 0 8px 24px rgba(251, 191, 36, 0.55) !important;
             border-color: #1e0e07 !important;
         }
 
@@ -946,7 +956,8 @@
 
         .custom-banner,
         .sub-header {
-            padding: 10px 20px !important;
+            padding: 6px 10px !important;
+            min-height: 44px !important;
         }
 
         .cb-text {
@@ -2343,12 +2354,12 @@
                         </div>
                     </div>
 
-                    <!-- OSINT Row: Telegram, Live Location -->
-                    <div style="display:grid; grid-template-columns:repeat(2,1fr); gap:12px; margin-bottom:16px;">
+                    <!-- OSINT Row: Telegram, Bomber, Live Location -->
+                    <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:16px;">
 
                         <!-- Telegram Card -->
                         <div id="osintCardTelegram" onclick="nav('telegramOsint')"
-                            style="background:linear-gradient(160deg, rgba(15,23,42,0.96), rgba(9,13,24,0.98)); border:1px solid rgba(56,189,248,0.34); border-radius:18px; padding:14px 10px 12px; display:flex; flex-direction:column; align-items:center; gap:8px; cursor:pointer; position:relative; overflow:hidden; box-shadow:inset 0 1px 0 rgba(255,255,255,0.05), 0 8px 20px rgba(0,0,0,0.4); transition:transform 0.15s;"
+                            style="background:linear-gradient(160deg, rgba(15,23,42,0.96), rgba(9,13,24,0.98)); border:1px solid rgba(56,189,248,0.34); border-radius:18px; padding:14px 8px 12px; display:flex; flex-direction:column; align-items:center; gap:8px; cursor:pointer; position:relative; overflow:hidden; box-shadow:inset 0 1px 0 rgba(255,255,255,0.05), 0 8px 20px rgba(0,0,0,0.4); transition:transform 0.15s;"
                             onmousedown="this.style.transform='scale(0.95)'"
                             onmouseup="this.style.transform='scale(1)'">
                             <div style="position:absolute; top:7px; right:8px; display:flex; align-items:center; gap:3px;">
@@ -2361,9 +2372,20 @@
                             <div style="font-size:10px; font-weight:800; color:var(--text-main); text-align:center; line-height:1.2; text-transform:uppercase; letter-spacing:0.5px;">Telegram</div>
                         </div>
 
+                        <!-- Bomber Card -->
+                        <div id="osintCardBomber" onclick="nav('bomber')"
+                            style="background:linear-gradient(160deg, rgba(30,14,18,0.96), rgba(15,10,16,0.98)); border:1px solid rgba(249,115,22,0.45); border-radius:18px; padding:14px 8px 12px; display:flex; flex-direction:column; align-items:center; gap:8px; cursor:pointer; position:relative; overflow:hidden; box-shadow:inset 0 1px 0 rgba(255,255,255,0.06), 0 8px 22px rgba(239,68,68,0.22); transition:transform 0.15s;"
+                            onmousedown="this.style.transform='scale(0.95)'"
+                            onmouseup="this.style.transform='scale(1)'">
+                            <div style="width:46px; height:46px; background:linear-gradient(135deg,#ef4444,#f97316,#7c2d12); border:1px solid rgba(251,146,60,0.5); border-radius:14px; display:flex; align-items:center; justify-content:center; box-shadow:0 6px 18px rgba(249,115,22,0.45);">
+                                <i class="fas fa-bomb" style="font-size:20px; color:#fff7ed;"></i>
+                            </div>
+                            <div style="font-size:10px; font-weight:800; color:var(--text-main); text-align:center; line-height:1.2; text-transform:uppercase; letter-spacing:0.5px;">Bomber</div>
+                        </div>
+
                         <!-- Live Location Card -->
                         <div id="osintCardLocation" onclick="nav('liveLocation')"
-                            style="background:linear-gradient(160deg, rgba(15,23,42,0.96), rgba(9,13,24,0.98)); border:1px solid rgba(244,63,94,0.34); border-radius:18px; padding:14px 10px 12px; display:flex; flex-direction:column; align-items:center; gap:8px; cursor:pointer; position:relative; overflow:hidden; box-shadow:inset 0 1px 0 rgba(255,255,255,0.05), 0 8px 20px rgba(0,0,0,0.4); transition:transform 0.15s;"
+                            style="background:linear-gradient(160deg, rgba(15,23,42,0.96), rgba(9,13,24,0.98)); border:1px solid rgba(244,63,94,0.34); border-radius:18px; padding:14px 8px 12px; display:flex; flex-direction:column; align-items:center; gap:8px; cursor:pointer; position:relative; overflow:hidden; box-shadow:inset 0 1px 0 rgba(255,255,255,0.05), 0 8px 20px rgba(0,0,0,0.4); transition:transform 0.15s;"
                             onmousedown="this.style.transform='scale(0.95)'"
                             onmouseup="this.style.transform='scale(1)'">
                             <div style="position:absolute; top:7px; right:8px; display:flex; align-items:center; gap:3px;">
@@ -3084,118 +3106,7 @@
                                 style="font-size:13px; font-weight:900; color:var(--text-main); letter-spacing:0.5px; text-transform:uppercase; text-align:center; width:100%;">
                                 STUDENT MAIL</div>
                         </div>
-
-                        <!-- Email Verification Card -->
-                        <div id="emailVerificationCard" onclick="openEmailVerification()" class="email-menu-card"
-                            style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:18px; padding:20px 12px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; cursor:pointer; transition:transform 0.2s; width:100%; grid-column: span 2;"
-                            onmousedown="this.style.transform='scale(0.97)'"
-                            onmouseup="this.style.transform='scale(1)'">
-                            <div
-                                style="width:50px; height:50px; background:linear-gradient(135deg, #10b981, #059669); border-radius:16px; display:flex; align-items:center; justify-content:center; box-shadow:0 8px 24px rgba(16,185,129,0.3); flex-shrink:0; margin: 0 auto;">
-                                <i class="fas fa-shield-alt" style="font-size:24px; color:#fff;"></i>
-                            </div>
-                            <div
-                                style="font-size:13px; font-weight:900; color:var(--text-main); letter-spacing:0.5px; text-transform:uppercase; text-align:center; width:100%;">
-                                EMAIL VERIFICATION & CODE RETRIEVER</div>
-                        </div>
                     </div>
-                </div>
-            </div>
-
-            <!-- EMAIL VERIFICATION PAGE -->
-            <div id="emailVerificationPage" class="page">
-                <div class="content-body" style="max-width:430px; margin:0 auto; padding:0 16px 140px 16px !important; box-sizing:border-box;">
-                    
-                    <!-- Header Banner -->
-                    <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:16px; padding:20px; margin-bottom:20px; text-align:center;">
-                        <div style="width:50px; height:50px; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.3); border-radius:16px; display:flex; align-items:center; justify-content:center; margin:0 auto 12px;">
-                            <i class="fas fa-shield-alt" style="color:#10b981; font-size:24px;"></i>
-                        </div>
-                        <h3 style="font-size:16px; font-weight:800; color:#fff; margin-bottom:6px; text-transform:uppercase; letter-spacing:0.5px;">Email Verification & OTP</h3>
-                        <p style="font-size:12px; color:var(--text-sub); line-height:1.5;">Connect your personal email and app password to automatically capture verification codes (OTPs) from target company senders.</p>
-                    </div>
-
-                    <!-- Setup Form Card -->
-                    <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:16px; padding:20px; margin-bottom:20px;">
-                        
-                        <!-- Personal Email -->
-                        <div style="margin-bottom:14px;">
-                            <label style="font-size:11px; font-weight:700; color:var(--text-sub); margin-bottom:6px; display:block;">YOUR PERSONAL EMAIL</label>
-                            <div style="position:relative;">
-                                <input type="email" id="evPersonalEmail" placeholder="yourmail@gmail.com" 
-                                    style="width:100%; height:44px; padding:0 14px; padding-left:38px; border-radius:10px; background:rgba(255,255,255,0.05); border:1px solid var(--border-color); color:#fff; font-size:14px; box-sizing:border-box;">
-                                <i class="fas fa-user-circle" style="position:absolute; left:14px; top:15px; color:#10b981; font-size:14px;"></i>
-                            </div>
-                        </div>
-
-                        <!-- App Password / IMAP Password -->
-                        <div style="margin-bottom:14px;">
-                            <label style="font-size:11px; font-weight:700; color:var(--text-sub); margin-bottom:6px; display:block;">APP PASSWORD / IMAP PASSWORD</label>
-                            <div style="position:relative;">
-                                <input type="password" id="evAppPassword" placeholder="xxxx xxxx xxxx xxxx" 
-                                    style="width:100%; height:44px; padding:0 14px; padding-left:38px; border-radius:10px; background:rgba(255,255,255,0.05); border:1px solid var(--border-color); color:#fff; font-size:14px; box-sizing:border-box;">
-                                <i class="fas fa-key" style="position:absolute; left:14px; top:15px; color:#f59e0b; font-size:14px;"></i>
-                            </div>
-                        </div>
-
-                        <!-- Target / Company Email -->
-                        <div style="margin-bottom:14px;">
-                            <label style="font-size:11px; font-weight:700; color:var(--text-sub); margin-bottom:6px; display:block;">TARGET SENDER EMAIL (COMPANY)</label>
-                            <div style="position:relative;">
-                                <input type="email" id="evTargetEmail" placeholder="support@namecheap.com" 
-                                    style="width:100%; height:44px; padding:0 14px; padding-left:38px; border-radius:10px; background:rgba(255,255,255,0.05); border:1px solid var(--border-color); color:#fff; font-size:14px; box-sizing:border-box;">
-                                <i class="fas fa-building" style="position:absolute; left:14px; top:15px; color:#60a5fa; font-size:14px;"></i>
-                            </div>
-                        </div>
-
-                        <!-- Hide Email / Mask Toggle -->
-                        <div style="display:flex; align-items:center; justify-content:space-between; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:12px; padding:12px 14px; margin-bottom:16px;">
-                            <div style="display:flex; align-items:center; gap:10px;">
-                                <i class="fas fa-eye-slash" style="color:var(--text-sub); font-size:16px;"></i>
-                                <span style="font-size:13px; font-weight:700; color:#fff;">Hide / Mask Personal Email</span>
-                            </div>
-                            <label style="position:relative; display:inline-block; width:44px; height:24px;">
-                                <input type="checkbox" id="evHideEmailToggle" onchange="toggleEvHideEmail(this.checked)" style="opacity:0; width:0; height:0;">
-                                <span style="position:absolute; cursor:pointer; top:0; left:0; right:0; bottom:0; background-color:#374151; transition:.3s; border-radius:24px;" id="evToggleSlider"></span>
-                            </label>
-                        </div>
-
-                        <!-- GET OTP Button -->
-                        <button onclick="runEmailVerificationCheck()" id="evGetOtpBtn" class="gv-btn" style="width:100%; height:48px; background:linear-gradient(135deg,#10b981,#059669); border:none; border-radius:12px; color:#fff; font-size:15px; font-weight:800; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; box-shadow:0 6px 20px rgba(16,185,129,0.3);">
-                            <i class="fas fa-bolt"></i> GET OTP CODE (AUTO 1-MIN)
-                        </button>
-                    </div>
-
-                    <!-- OTP Result Section -->
-                    <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:16px; padding:20px;">
-                        <h4 style="font-size:13px; font-weight:800; color:#fff; margin-bottom:12px; text-transform:uppercase; letter-spacing:0.5px; display:flex; align-items:center; gap:8px;">
-                            <i class="fas fa-inbox" style="color:#10b981;"></i> Captured Verification Code
-                        </h4>
-
-                        <!-- Status/Message -->
-                        <div id="evStatusMsg" style="font-size:12px; color:var(--text-sub); margin-bottom:14px; padding:10px; background:rgba(255,255,255,0.03); border-radius:8px; border:1px solid var(--border-color);">
-                            Status: Ready. Enter credentials and click GET OTP to start live detection (1 minute timer).
-                        </div>
-
-                        <!-- Code Box -->
-                        <div style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.3); border-radius:14px; padding:16px; text-align:center; margin-bottom:14px;">
-                            <div style="font-size:10px; font-weight:800; color:#10b981; text-transform:uppercase; letter-spacing:1px; margin-bottom:6px;">LATEST OTP CODE</div>
-                            <div id="evCodeDisplay" style="font-size:28px; font-weight:900; color:#fff; font-family:monospace; letter-spacing:2px; margin-bottom:10px;">------</div>
-                            
-                            <!-- Copy Button -->
-                            <button onclick="copyEvCode()" style="background:#10b981; border:none; border-radius:10px; padding:10px 20px; color:#fff; font-weight:800; font-size:13px; cursor:pointer; display:inline-flex; align-items:center; gap:6px; box-shadow:0 4px 12px rgba(16,185,129,0.3);">
-                                <i class="fas fa-copy"></i> COPY OTP CODE
-                            </button>
-                        </div>
-
-                        <!-- Email Details (Subject, Sender, Time) -->
-                        <div id="evEmailDetails" style="font-size:12px; color:var(--text-sub); line-height:1.6; background:rgba(0,0,0,0.2); padding:12px; border-radius:10px; border:1px solid var(--border-color);">
-                            <div><strong>Sender:</strong> <span id="evDetailSender">-</span></div>
-                            <div><strong>Subject:</strong> <span id="evDetailSubject">-</span></div>
-                            <div><strong>Time:</strong> <span id="evDetailTime">-</span></div>
-                        </div>
-                    </div>
-
                 </div>
             </div>
 
@@ -5539,7 +5450,7 @@
         <!-- TELEGRAM OSINT PAGE (UI PREVIEW) -->
         <div id="telegramOsintPage" class="page">
             <div class="content-body" style="max-width:430px; margin:0 auto; box-sizing:border-box; padding: 0 16px 100px 16px;">
-                <div style="background:linear-gradient(135deg,rgba(56,189,248,0.16),rgba(37,99,235,0.1)); border:1px solid rgba(56,189,248,0.32); border-radius:20px; padding:18px; margin-top:16px; margin-bottom:16px;">
+                <div style="background:linear-gradient(135deg,rgba(56,189,248,0.16),rgba(37,99,235,0.1)); border:1px solid rgba(56,189,248,0.32); border-radius:20px; padding:18px; margin-top:16px; margin-bottom:14px;">
                     <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
                         <div style="display:flex; align-items:center; gap:14px;">
                             <div style="width:48px; height:48px; background:linear-gradient(135deg,#38bdf8,#2563eb); border-radius:14px; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
@@ -5551,6 +5462,22 @@
                             </div>
                         </div>
                         <span style="background:rgba(245,158,11,0.18); border:1px solid rgba(245,158,11,0.4); color:#fbbf24; font-size:10px; font-weight:800; padding:4px 8px; border-radius:6px; letter-spacing:0.5px; white-space:nowrap;">COMING SOON</span>
+                    </div>
+                </div>
+
+                <!-- Balance & Cost Display -->
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; background:var(--bg-card); border:1px solid rgba(56,189,248,0.28); border-radius:14px; padding:12px 16px;">
+                    <div style="display:flex; align-items:center; gap:10px;">
+                        <div style="width:36px; height:36px; background:rgba(56,189,248,0.14); border-radius:10px; display:flex; align-items:center; justify-content:center;">
+                            <i class="fas fa-gem" style="color:#38bdf8; font-size:15px;"></i>
+                        </div>
+                        <div>
+                            <div id="telegramOsintBalanceLabel" style="font-size:10px; font-weight:700; color:var(--text-sub); text-transform:uppercase;">Your Gems</div>
+                            <div id="telegramOsintGemBalance" style="font-size:15px; font-weight:800; color:var(--text-main);">0 💎</div>
+                        </div>
+                    </div>
+                    <div id="telegramOsintCostBadge" style="font-size:11px; color:#38bdf8; font-weight:800; background:rgba(56,189,248,0.12); padding:5px 11px; border-radius:20px; border:1px solid rgba(56,189,248,0.35);">
+                        10 💎 / Check
                     </div>
                 </div>
 
@@ -5580,26 +5507,220 @@
             </div>
         </div>
 
-        <!-- NUMBER CHECKER PAGE -->
-        <div id="numberOsintPage" class="page">
+        <!-- BOMBER PAGE (CUSTOMIZABLE DISPATCH UI) -->
+        <div id="bomberPage" class="page">
             <div class="content-body" style="max-width:430px; margin:0 auto; box-sizing:border-box; padding: 0 16px 100px 16px;">
-                <!-- Balance & Cost Display -->
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; margin-bottom:14px; background:var(--bg-card); border:1px solid rgba(16,185,129,0.28); border-radius:14px; padding:12px 16px;">
-                    <div style="display:flex; align-items:center; gap:10px;">
-                        <div style="width:36px; height:36px; background:rgba(16,185,129,0.14); border-radius:10px; display:flex; align-items:center; justify-content:center;">
-                            <i class="fas fa-gem" style="color:#34d399; font-size:15px;"></i>
+
+                <!-- Hero Banner -->
+                <div style="background:linear-gradient(135deg, rgba(239,68,68,0.22), rgba(249,115,22,0.14), rgba(15,23,42,0.92)); border:1px solid rgba(249,115,22,0.4); border-radius:20px; padding:18px; margin-top:16px; margin-bottom:14px; box-shadow:0 10px 28px rgba(239,68,68,0.15);">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                        <div style="display:flex; align-items:center; gap:14px;">
+                            <div style="width:48px; height:48px; background:linear-gradient(135deg,#ef4444,#f97316); border-radius:14px; display:flex; align-items:center; justify-content:center; flex-shrink:0; box-shadow:0 6px 16px rgba(239,68,68,0.45);">
+                                <i class="fas fa-bomb" style="color:#fff; font-size:21px;"></i>
+                            </div>
+                            <div>
+                                <div style="font-size:17px; font-weight:900; color:#fff; letter-spacing:0.3px;">SMS Bomber</div>
+                                <div style="font-size:12px; color:#fed7aa; margin-top:2px;">Customizable Multi-Channel Dispatch</div>
+                            </div>
                         </div>
-                        <div>
-                            <div style="font-size:10px; font-weight:700; color:var(--text-sub); text-transform:uppercase;">Your Gems</div>
-                            <div id="numCheckerGemBalance" style="font-size:15px; font-weight:800; color:var(--text-main);">0 💎</div>
-                        </div>
-                    </div>
-                    <div style="font-size:11px; color:#34d399; font-weight:800; background:rgba(16,185,129,0.12); padding:5px 11px; border-radius:20px; border:1px solid rgba(16,185,129,0.35);">
-                        1 💎 / Check
+                        <span style="background:rgba(249,115,22,0.18); border:1px solid rgba(249,115,22,0.4); color:#fb923c; font-size:10px; font-weight:800; padding:4px 9px; border-radius:8px; letter-spacing:0.6px; white-space:nowrap;">SMS</span>
                     </div>
                 </div>
 
-                <div style="background:linear-gradient(135deg,rgba(16,185,129,0.18),rgba(4,120,87,0.12)); border:1px solid rgba(16,185,129,0.35); border-radius:20px; padding:18px; margin-bottom:16px;">
+                <!-- Balance & Cost Strip -->
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; background:var(--bg-card); border:1px solid rgba(249,115,22,0.28); border-radius:14px; padding:12px 16px;">
+                    <div style="display:flex; align-items:center; gap:10px;">
+                        <div style="width:36px; height:36px; background:rgba(249,115,22,0.14); border-radius:10px; display:flex; align-items:center; justify-content:center;">
+                            <i class="fas fa-gem" style="color:#fb923c; font-size:15px;"></i>
+                        </div>
+                        <div>
+                            <div id="bomberBalanceLabel" style="font-size:10px; font-weight:700; color:var(--text-sub); text-transform:uppercase;">Your Gems</div>
+                            <div id="bomberGemBalance" style="font-size:15px; font-weight:800; color:var(--text-main);">0 💎</div>
+                        </div>
+                    </div>
+                    <div id="bomberCostBadge" style="font-size:11px; color:#fb923c; font-weight:800; background:rgba(249,115,22,0.12); padding:5px 11px; border-radius:20px; border:1px solid rgba(249,115,22,0.35);">
+                        1 💎 / SMS
+                    </div>
+                </div>
+
+                <!-- 1. TYPE SELECTOR -->
+                <div style="background:var(--bg-card); border:1px solid rgba(255,255,255,0.08); border-radius:16px; padding:16px; margin-bottom:14px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
+                        <div style="font-size:11px; font-weight:800; color:#94a3b8; text-transform:uppercase; letter-spacing:0.7px;">
+                            <i class="fas fa-layer-group" style="color:#fb923c; margin-right:6px;"></i>1. Select Bomber Type
+                        </div>
+                        <span id="bomberActiveTypePill" style="font-size:10px; font-weight:800; color:#fb923c; background:rgba(249,115,22,0.14); border:1px solid rgba(249,115,22,0.3); padding:2px 8px; border-radius:6px;">NUMBER (SMS)</span>
+                    </div>
+                    <div id="bomberTypeGrid" style="display:grid; grid-template-columns:repeat(2,1fr); gap:10px;">
+                        <!-- Number (Active) -->
+                        <button type="button" id="bomberTypeNumber" data-bomber-type="number" onclick="selectBomberType('number')"
+                            style="background:linear-gradient(135deg, rgba(239,68,68,0.2), rgba(249,115,22,0.12)); border:1.5px solid #f97316; border-radius:14px; padding:12px 10px; display:flex; align-items:center; gap:10px; cursor:pointer; text-align:left; position:relative; transition:all 0.15s;">
+                            <div style="width:36px; height:36px; border-radius:10px; background:linear-gradient(135deg,#ef4444,#f97316); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                                <i class="fas fa-sms" style="color:#fff; font-size:15px;"></i>
+                            </div>
+                            <div style="min-width:0;">
+                                <div style="font-size:12px; font-weight:800; color:#fff;">Number</div>
+                                <div style="font-size:10px; font-weight:700; color:#4ade80;">SMS Active</div>
+                            </div>
+                        </button>
+
+                        <!-- WhatsApp (Coming Soon) -->
+                        <button type="button" id="bomberTypeWhatsapp" data-bomber-type="whatsapp" onclick="selectBomberType('whatsapp')"
+                            style="background:rgba(15,23,42,0.65); border:1px solid rgba(255,255,255,0.09); border-radius:14px; padding:12px 10px; display:flex; align-items:center; gap:10px; cursor:pointer; text-align:left; position:relative; opacity:0.82; transition:all 0.15s;">
+                            <span style="position:absolute; top:6px; right:7px; font-size:8px; font-weight:800; color:#fbbf24; background:rgba(245,158,11,0.16); border:1px solid rgba(245,158,11,0.3); padding:1px 5px; border-radius:4px;">SOON</span>
+                            <div style="width:36px; height:36px; border-radius:10px; background:rgba(34,197,94,0.15); border:1px solid rgba(34,197,94,0.3); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                                <i class="fab fa-whatsapp" style="color:#4ade80; font-size:17px;"></i>
+                            </div>
+                            <div style="min-width:0;">
+                                <div style="font-size:12px; font-weight:800; color:#e2e8f0;">WhatsApp</div>
+                                <div style="font-size:10px; font-weight:600; color:#94a3b8;">Coming Soon</div>
+                            </div>
+                        </button>
+
+                        <!-- Telegram (Coming Soon) -->
+                        <button type="button" id="bomberTypeTelegram" data-bomber-type="telegram" onclick="selectBomberType('telegram')"
+                            style="background:rgba(15,23,42,0.65); border:1px solid rgba(255,255,255,0.09); border-radius:14px; padding:12px 10px; display:flex; align-items:center; gap:10px; cursor:pointer; text-align:left; position:relative; opacity:0.82; transition:all 0.15s;">
+                            <span style="position:absolute; top:6px; right:7px; font-size:8px; font-weight:800; color:#fbbf24; background:rgba(245,158,11,0.16); border:1px solid rgba(245,158,11,0.3); padding:1px 5px; border-radius:4px;">SOON</span>
+                            <div style="width:36px; height:36px; border-radius:10px; background:rgba(56,189,248,0.15); border:1px solid rgba(56,189,248,0.3); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                                <i class="fab fa-telegram-plane" style="color:#38bdf8; font-size:16px;"></i>
+                            </div>
+                            <div style="min-width:0;">
+                                <div style="font-size:12px; font-weight:800; color:#e2e8f0;">Telegram</div>
+                                <div style="font-size:10px; font-weight:600; color:#94a3b8;">Coming Soon</div>
+                            </div>
+                        </button>
+
+                        <!-- Call / Email (Coming Soon) -->
+                        <button type="button" id="bomberTypeCall" data-bomber-type="call" onclick="selectBomberType('call')"
+                            style="background:rgba(15,23,42,0.65); border:1px solid rgba(255,255,255,0.09); border-radius:14px; padding:12px 10px; display:flex; align-items:center; gap:10px; cursor:pointer; text-align:left; position:relative; opacity:0.82; transition:all 0.15s;">
+                            <span style="position:absolute; top:6px; right:7px; font-size:8px; font-weight:800; color:#fbbf24; background:rgba(245,158,11,0.16); border:1px solid rgba(245,158,11,0.3); padding:1px 5px; border-radius:4px;">SOON</span>
+                            <div style="width:36px; height:36px; border-radius:10px; background:rgba(168,85,247,0.15); border:1px solid rgba(168,85,247,0.3); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                                <i class="fas fa-phone-alt" style="color:#c084fc; font-size:14px;"></i>
+                            </div>
+                            <div style="min-width:0;">
+                                <div style="font-size:12px; font-weight:800; color:#e2e8f0;">Call / Email</div>
+                                <div style="font-size:10px; font-weight:600; color:#94a3b8;">Coming Soon</div>
+                            </div>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 2. NUMBER BOX & CUSTOM SETTINGS -->
+                <div style="background:var(--bg-card); border:1px solid rgba(255,255,255,0.08); border-radius:16px; padding:16px; margin-bottom:14px;">
+                    <label for="bomberPhoneInput" style="display:block; font-size:11px; font-weight:800; color:#94a3b8; text-transform:uppercase; letter-spacing:0.7px; margin-bottom:8px;">
+                        <i class="fas fa-mobile-alt" style="color:#fb923c; margin-right:6px;"></i>2. Target Phone Number
+                    </label>
+                    <div style="display:flex; gap:8px; margin-bottom:14px;">
+                        <input id="bomberPhoneInput" type="tel" placeholder="+8801712345678 or 01712345678"
+                            onkeydown="if(event.key==='Enter'){event.preventDefault();toggleBomberRun();}"
+                            style="flex:1; min-width:0; background:rgba(0,0,0,0.35); border:1px solid rgba(255,255,255,0.14); border-radius:12px; padding:12px 14px; color:#fff; font-size:14px; font-weight:700; outline:none;">
+                        <button type="button" onclick="clearBomberPhone()" title="Clear Number"
+                            style="background:rgba(255,255,255,0.07); border:1px solid rgba(255,255,255,0.12); color:#cbd5e1; border-radius:12px; padding:0 13px; cursor:pointer; font-size:13px;">
+                            <i class="fas fa-times"></i>
+                        </button>
+                    </div>
+
+                    <!-- Duration Selector (Minutes) -->
+                    <div style="margin-bottom:12px;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+                            <span style="font-size:11px; font-weight:800; color:#94a3b8; text-transform:uppercase; letter-spacing:0.5px;">Run Duration (Minutes)</span>
+                            <span style="font-size:11px; font-weight:700; color:#fb923c;">Custom 1 – 60 min</span>
+                        </div>
+                        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-bottom:8px;">
+                            <button type="button" class="bomber-dur-chip" data-mins="1" onclick="setBomberDuration(1)"
+                                style="background:rgba(249,115,22,0.2); border:1px solid #f97316; color:#fed7aa; border-radius:9px; padding:7px 4px; font-size:11px; font-weight:800; cursor:pointer;">1 Min</button>
+                            <button type="button" class="bomber-dur-chip" data-mins="3" onclick="setBomberDuration(3)"
+                                style="background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); color:#cbd5e1; border-radius:9px; padding:7px 4px; font-size:11px; font-weight:800; cursor:pointer;">3 Min</button>
+                            <button type="button" class="bomber-dur-chip" data-mins="5" onclick="setBomberDuration(5)"
+                                style="background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); color:#cbd5e1; border-radius:9px; padding:7px 4px; font-size:11px; font-weight:800; cursor:pointer;">5 Min</button>
+                            <button type="button" class="bomber-dur-chip" data-mins="10" onclick="setBomberDuration(10)"
+                                style="background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); color:#cbd5e1; border-radius:9px; padding:7px 4px; font-size:11px; font-weight:800; cursor:pointer;">10 Min</button>
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+                            <div>
+                                <label for="bomberDurationInput" style="display:block; font-size:10px; font-weight:700; color:#64748b; margin-bottom:4px;">Minutes</label>
+                                <input id="bomberDurationInput" type="number" min="1" max="60" value="1" oninput="syncBomberDurationUi()"
+                                    style="width:100%; box-sizing:border-box; background:rgba(0,0,0,0.35); border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:9px 10px; color:#fff; font-size:13px; font-weight:800; outline:none;">
+                            </div>
+                            <div>
+                                <label for="bomberSpeedSelect" style="display:block; font-size:10px; font-weight:700; color:#64748b; margin-bottom:4px;">Speed</label>
+                                <select id="bomberSpeedSelect"
+                                    style="width:100%; box-sizing:border-box; background:rgba(0,0,0,0.35); border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:9px 8px; color:#fff; font-size:12px; font-weight:700; outline:none;">
+                                    <option value="2500">Slow (2.5s)</option>
+                                    <option value="1400" selected>Normal (1.4s)</option>
+                                    <option value="750">Fast (0.75s)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="bomberMaxSmsInput" style="display:block; font-size:10px; font-weight:700; color:#64748b; margin-bottom:4px;">Max SMS</label>
+                                <input id="bomberMaxSmsInput" type="number" min="1" max="200" value="25"
+                                    style="width:100%; box-sizing:border-box; background:rgba(0,0,0,0.35); border:1px solid rgba(255,255,255,0.12); border-radius:10px; padding:9px 10px; color:#fff; font-size:13px; font-weight:800; outline:none;">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="bomberCostHint" style="font-size:11px; color:#fb923c; font-weight:700; line-height:1.4; margin-bottom:14px;">
+                        1 💎 (Gem) rate per SMS (Interactive UI Simulation).
+                    </div>
+
+                    <!-- 3. START / STOP BUTTON -->
+                    <button id="bomberStartBtn" type="button" onclick="toggleBomberRun()"
+                        style="width:100%; padding:14px; border-radius:13px; border:none; background:linear-gradient(135deg,#ef4444,#f97316); color:#fff; font-size:14px; font-weight:900; letter-spacing:0.8px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:9px; box-shadow:0 8px 22px rgba(239,68,68,0.38); transition:all 0.2s;">
+                        <i class="fas fa-play"></i>
+                        <span>START BOMBER</span>
+                    </button>
+
+                    <!-- Progress Bar -->
+                    <div id="bomberProgressTrack" style="height:6px; background:rgba(255,255,255,0.07); border-radius:99px; overflow:hidden; margin-top:12px;">
+                        <div id="bomberProgressBar" style="width:0%; height:100%; background:linear-gradient(90deg,#f97316,#ef4444); border-radius:99px; transition:width 0.3s ease;"></div>
+                    </div>
+
+                    <!-- Live HUD Stats -->
+                    <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:12px;">
+                        <div style="background:rgba(0,0,0,0.3); border:1px solid rgba(255,255,255,0.06); border-radius:10px; padding:8px 6px; text-align:center;">
+                            <div style="font-size:9px; font-weight:700; color:#64748b; text-transform:uppercase;">Sent</div>
+                            <div id="bomberStatSent" style="font-size:14px; font-weight:900; color:#4ade80; margin-top:2px;">0</div>
+                        </div>
+                        <div style="background:rgba(0,0,0,0.3); border:1px solid rgba(255,255,255,0.06); border-radius:10px; padding:8px 6px; text-align:center;">
+                            <div style="font-size:9px; font-weight:700; color:#64748b; text-transform:uppercase;">Time</div>
+                            <div id="bomberStatTimer" style="font-size:14px; font-weight:900; color:#f8fafc; font-family:monospace; margin-top:2px;">01:00</div>
+                        </div>
+                        <div style="background:rgba(0,0,0,0.3); border:1px solid rgba(255,255,255,0.06); border-radius:10px; padding:8px 6px; text-align:center;">
+                            <div style="font-size:9px; font-weight:700; color:#64748b; text-transform:uppercase;">Cost</div>
+                            <div id="bomberStatGems" style="font-size:13px; font-weight:900; color:#fb923c; margin-top:2px;">0 💎</div>
+                        </div>
+                        <div style="background:rgba(0,0,0,0.3); border:1px solid rgba(255,255,255,0.06); border-radius:10px; padding:8px 6px; text-align:center;">
+                            <div style="font-size:9px; font-weight:700; color:#64748b; text-transform:uppercase;">Status</div>
+                            <div id="bomberStatStatus" style="font-size:11px; font-weight:900; color:#94a3b8; margin-top:4px;">IDLE</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 4. DISPATCH LOGS -->
+                <div style="background:var(--bg-card); border:1px solid rgba(255,255,255,0.08); border-radius:16px; padding:16px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <i class="fas fa-terminal" style="color:#fb923c; font-size:13px;"></i>
+                            <span style="font-size:12px; font-weight:800; color:#f8fafc; text-transform:uppercase; letter-spacing:0.6px;">Dispatch Log</span>
+                            <span id="bomberLogCountBadge" style="font-size:10px; font-weight:800; color:#4ade80; background:rgba(34,197,94,0.14); border:1px solid rgba(34,197,94,0.3); padding:2px 7px; border-radius:99px;">0 Sent</span>
+                        </div>
+                        <button type="button" onclick="clearBomberLogs()"
+                            style="background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1); color:#cbd5e1; border-radius:8px; padding:4px 10px; font-size:11px; font-weight:700; cursor:pointer;">
+                            <i class="fas fa-trash-alt" style="margin-right:4px;"></i>Clear
+                        </button>
+                    </div>
+                    <div id="bomberLogBox"
+                        style="background:rgba(4,7,15,0.88); border:1px solid rgba(255,255,255,0.07); border-radius:12px; padding:12px; min-height:140px; max-height:220px; overflow-y:auto; font-family:monospace; font-size:11px; line-height:1.55; color:#94a3b8;">
+                        <div style="color:#64748b;">[READY] Select Number type, enter phone number, customize minutes &amp; press START BOMBER.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- NUMBER CHECKER PAGE -->
+        <div id="numberOsintPage" class="page">
+            <div class="content-body" style="max-width:430px; margin:0 auto; box-sizing:border-box; padding: 0 16px 100px 16px;">
+                <div style="background:linear-gradient(135deg,rgba(16,185,129,0.18),rgba(4,120,87,0.12)); border:1px solid rgba(16,185,129,0.35); border-radius:20px; padding:18px; margin-top:16px; margin-bottom:14px;">
                     <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
                         <div style="display:flex; align-items:center; gap:14px;">
                             <div style="width:48px; height:48px; background:linear-gradient(135deg,#10b981,#047857); border-radius:14px; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
@@ -5611,6 +5732,22 @@
                             </div>
                         </div>
                         <span style="background:rgba(16,185,129,0.2); border:1px solid rgba(16,185,129,0.45); color:#34d399; font-size:10px; font-weight:800; padding:4px 8px; border-radius:6px; letter-spacing:0.5px;">LIVE</span>
+                    </div>
+                </div>
+
+                <!-- Balance & Cost Display -->
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; background:var(--bg-card); border:1px solid rgba(16,185,129,0.28); border-radius:14px; padding:12px 16px;">
+                    <div style="display:flex; align-items:center; gap:10px;">
+                        <div style="width:36px; height:36px; background:rgba(16,185,129,0.14); border-radius:10px; display:flex; align-items:center; justify-content:center;">
+                            <i class="fas fa-gem" style="color:#34d399; font-size:15px;"></i>
+                        </div>
+                        <div>
+                            <div id="numCheckerBalanceLabel" style="font-size:10px; font-weight:700; color:var(--text-sub); text-transform:uppercase;">Your Gems</div>
+                            <div id="numCheckerGemBalance" style="font-size:15px; font-weight:800; color:var(--text-main);">0 💎</div>
+                        </div>
+                    </div>
+                    <div id="numCheckerCostBadge" style="font-size:11px; color:#34d399; font-weight:800; background:rgba(16,185,129,0.12); padding:5px 11px; border-radius:20px; border:1px solid rgba(16,185,129,0.35);">
+                        1 💎 / Check
                     </div>
                 </div>
 
@@ -5629,12 +5766,12 @@
                         </button>
                     </div>
                     <div style="font-size:11px; color:#94a3b8; line-height:1.45; margin-bottom:14px;">
-                        Automatically detects all countries worldwide (include <span style="color:#e2e8f0;font-weight:700;">+country code</span> for international numbers). <span style="color:#34d399; font-weight:700;">1 💎 (Gem) is deducted per check.</span>
+                        Automatically detects all countries worldwide (include <span style="color:#e2e8f0;font-weight:700;">+country code</span> for international numbers). <span id="numCheckerCostHint" style="color:#34d399; font-weight:700;">1 💎 (Gem) is deducted per check.</span>
                     </div>
 
                     <button id="numOsintCheckBtn" type="button" onclick="runNumberOsintCheck()"
                         style="width:100%; padding:14px; border-radius:12px; background:linear-gradient(135deg,#10b981,#059669); border:none; color:#fff; font-weight:900; font-size:14px; letter-spacing:0.4px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px;">
-                        <i class="fas fa-search"></i> CHECK NUMBER DETAILS (1 💎)
+                        <i class="fas fa-search"></i> CHECK NUMBER DETAILS (<span id="numCheckerBtnCost">1 💎</span>)
                     </button>
                 </div>
 
@@ -5680,9 +5817,9 @@
                         <div id="numOsintTimezones" style="font-size:12px; font-weight:600; color:#cbd5e1; margin-top:4px; line-height:1.45; word-break:break-word;">-</div>
                     </div>
 
-                    <!-- Standardized Formats -->
+                    <!-- Formatted Phone Number -->
                     <div style="font-size:11px; font-weight:800; color:#94a3b8; text-transform:uppercase; letter-spacing:0.6px; margin-bottom:8px;">
-                        Standard Formats
+                        Phone Number
                     </div>
                     <div id="numOsintFormats" style="display:flex; flex-direction:column; gap:8px;"></div>
                 </div>
@@ -5692,7 +5829,7 @@
         <!-- LIVE LOCATION PAGE (UI PREVIEW) -->
         <div id="liveLocationPage" class="page">
             <div class="content-body" style="max-width:430px; margin:0 auto; box-sizing:border-box; padding: 0 16px 100px 16px;">
-                <div style="background:linear-gradient(135deg,rgba(244,63,94,0.16),rgba(190,18,60,0.1)); border:1px solid rgba(244,63,94,0.32); border-radius:20px; padding:18px; margin-top:16px; margin-bottom:16px;">
+                <div style="background:linear-gradient(135deg,rgba(244,63,94,0.16),rgba(190,18,60,0.1)); border:1px solid rgba(244,63,94,0.32); border-radius:20px; padding:18px; margin-top:16px; margin-bottom:14px;">
                     <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
                         <div style="display:flex; align-items:center; gap:14px;">
                             <div style="width:48px; height:48px; background:linear-gradient(135deg,#f43f5e,#be123c); border-radius:14px; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
@@ -5704,6 +5841,22 @@
                             </div>
                         </div>
                         <span style="background:rgba(245,158,11,0.18); border:1px solid rgba(245,158,11,0.4); color:#fbbf24; font-size:10px; font-weight:800; padding:4px 8px; border-radius:6px; letter-spacing:0.5px; white-space:nowrap;">COMING SOON</span>
+                    </div>
+                </div>
+
+                <!-- Balance & Cost Display -->
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; background:var(--bg-card); border:1px solid rgba(244,63,94,0.28); border-radius:14px; padding:12px 16px;">
+                    <div style="display:flex; align-items:center; gap:10px;">
+                        <div style="width:36px; height:36px; background:rgba(244,63,94,0.14); border-radius:10px; display:flex; align-items:center; justify-content:center;">
+                            <i class="fas fa-gem" style="color:#fb7185; font-size:15px;"></i>
+                        </div>
+                        <div>
+                            <div id="liveLocationBalanceLabel" style="font-size:10px; font-weight:700; color:var(--text-sub); text-transform:uppercase;">Your Gems</div>
+                            <div id="liveLocationGemBalance" style="font-size:15px; font-weight:800; color:var(--text-main);">0 💎</div>
+                        </div>
+                    </div>
+                    <div id="liveLocationCostBadge" style="font-size:11px; color:#fb7185; font-weight:800; background:rgba(244,63,94,0.12); padding:5px 11px; border-radius:20px; border:1px solid rgba(244,63,94,0.35);">
+                        10 💎 / Check
                     </div>
                 </div>
 
@@ -5747,7 +5900,7 @@
                         <div>
                             <div style="font-size:17px; font-weight:900; color:var(--text-main);">Bot Hosting</div>
                             <div style="font-size:11px; color:var(--text-sub); font-weight:600;">Deploy your Telegram
-                                bot to external servers — 1 💎/hr</div>
+                                bot to external servers — <span id="bhCostRateSubtitle">1 💎 / 24h</span></div>
                         </div>
                     </div>
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
@@ -5758,43 +5911,14 @@
                         </div>
                         <div style="background:rgba(255,255,255,0.05); border-radius:10px; padding:9px 12px;">
                             <div style="font-size:10px; color:var(--text-sub); font-weight:700; margin-bottom:2px;">
-                                REFERRALS</div>
-                            <div id="bhReferCount" style="font-size:15px; font-weight:900; color:#22c55e;">0 / 2</div>
+                                HOSTING RATE</div>
+                            <div id="bhRateBadge" style="font-size:15px; font-weight:900; color:#22c55e;">1 💎 / 24h</div>
                         </div>
                     </div>
                 </div>
 
-                <!-- LOCKED STATE (shown when < 2 referrals) -->
-                <div id="bhLockedSection" style="display:none;">
-                    <div
-                        style="background:rgba(239,68,68,0.08); border:1px solid rgba(239,68,68,0.25); border-radius:16px; padding:24px; text-align:center; margin-bottom:16px;">
-                        <div style="font-size:36px; margin-bottom:12px;">🔒</div>
-                        <div style="font-size:15px; font-weight:900; color:var(--text-main); margin-bottom:8px;">Bot
-                            Hosting Locked</div>
-                        <div style="font-size:12px; color:var(--text-sub); font-weight:600; line-height:1.6; margin-bottom:16px;"
-                            id="bhLockedMsg">
-                            You need to refer <strong style="color:#f59e0b;">2 friends</strong> to unlock Bot
-                            Hosting.<br>
-                            Share your referral link and get them to join!
-                        </div>
-                        <div
-                            style="display:flex; align-items:center; justify-content:center; gap:6px; margin-bottom:16px;">
-                            <div id="bhReferProgress1"
-                                style="width:40px; height:6px; border-radius:3px; background:rgba(255,255,255,0.1);">
-                            </div>
-                            <div id="bhReferProgress2"
-                                style="width:40px; height:6px; border-radius:3px; background:rgba(255,255,255,0.1);">
-                            </div>
-                        </div>
-                        <button onclick="nav('invite')"
-                            style="background:linear-gradient(135deg,#7c3aed,#5b21b6); color:#fff; border:none; border-radius:12px; padding:12px 28px; font-size:13px; font-weight:800; cursor:pointer;">
-                            <i class="fas fa-user-plus"></i> Invite Friends
-                        </button>
-                    </div>
-                </div>
-
-                <!-- UNLOCKED STATE -->
-                <div id="bhUnlockedSection" style="display:none;">
+                <!-- HOSTING WORKSPACE -->
+                <div id="bhUnlockedSection" style="display:block;">
 
                     <!-- STEP INDICATOR -->
                     <div id="bhStepIndicator"
@@ -5898,7 +6022,7 @@
                         <div
                             style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.2); border-radius:10px; padding:9px 12px; margin-bottom:14px; display:flex; align-items:center; gap:8px;">
                             <i class="fas fa-info-circle" style="color:#f59e0b; font-size:13px;"></i>
-                            <span style="font-size:11px; color:var(--text-sub); font-weight:600;">1 💎 Gem per hour. Bot
+                            <span class="bh-cost-info" style="font-size:11px; color:var(--text-sub); font-weight:600;">1 💎 Gem per 24 hours. Bot
                                 runs on an external server selected in next step.</span>
                         </div>
 
@@ -6904,12 +7028,14 @@
 
             /* FLOATING PILL NAV & HEADER */
             .sticky-header-container {
-                position: absolute;
-                top: 10px;
-                left: 16px;
-                right: 16px;
-                width: auto;
-                border-radius: 30px !important;
+                position: absolute !important;
+                top: calc(14px + env(safe-area-inset-top, 0px)) !important;
+                left: 14px !important;
+                right: 14px !important;
+                width: auto !important;
+                max-width: calc(450px - 28px) !important;
+                margin: 0 !important;
+                border-radius: 28px !important;
                 /* Glassmorphism Tobacco Effect */
                 background: linear-gradient(135deg, rgba(43, 20, 11, 0.65) 0%, rgba(26, 13, 8, 0.65) 100%) !important;
                 backdrop-filter: blur(20px) !important;
@@ -6919,11 +7045,9 @@
                 /* Top Light */
                 box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), 0 0 15px rgba(245, 158, 11, 0.15) !important;
                 /* Glow */
-                padding: 1px 12px;
-                /* SLEEK THIN */
-                z-index: 1000;
-                min-height: 44px;
-                /* Thinner height */
+                padding: 4px 12px !important;
+                z-index: 9000 !important;
+                min-height: 52px !important;
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
@@ -6970,7 +7094,7 @@
 
             /* 2. Bottom Nav Pill - overridden by inline CSS above */
             .main-scroll {
-                padding-top: 75px !important;
+                padding-top: calc(76px + env(safe-area-inset-top, 0px)) !important;
                 padding-bottom: 130px !important;
                 overflow-y: auto !important;
                 -webkit-overflow-scrolling: touch !important;
@@ -8059,16 +8183,6 @@
                 <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:16px; padding:20px; margin-bottom:20px;">
                     <h3 style="font-size:15px; font-weight:800; color:#fff; margin-bottom:16px; text-transform:uppercase; letter-spacing:0.5px;">🚀 New Bot Deployment</h3>
                     
-                    <!-- Bot Name / Title input -->
-                    <div style="margin-bottom:14px;">
-                        <label style="font-size:11px; font-weight:700; color:var(--text-sub); margin-bottom:6px; display:block;">BOT FILE / SCRIPT NAME</label>
-                        <div style="position:relative;">
-                            <input type="text" id="lsbBotTitle" placeholder="bot Panel.py" 
-                                style="width:100%; height:44px; padding:0 14px; padding-left:38px; border-radius:10px; background:rgba(255,255,255,0.05); border:1px solid var(--border-color); color:#fff; font-size:14px; box-sizing:border-box;">
-                            <i class="fab fa-python" style="position:absolute; left:14px; top:15px; color:#a78bfa; font-size:14px;"></i>
-                        </div>
-                    </div>
-
                     <!-- Admin ID input -->
                     <div style="margin-bottom:14px;">
                         <label style="font-size:11px; font-weight:700; color:var(--text-sub); margin-bottom:6px; display:block;">TELEGRAM ADMIN ID</label>

@@ -138,6 +138,7 @@ const defaultData = {
     manualNumbers: [], // Array of { id, platform, number, otp, status, addedAt }
     // API Keys and Configuration
     apiKeys: {
+        adminId: process.env.ADMIN_ID || '8125978050',
         openRouterKey: '',
         bytezKey: '',
         miniAppUrl: 'https://autosverify.up.railway.app',
@@ -294,10 +295,6 @@ const defaultData = {
             deleteChatMemberCanJoinGroups: false,
             deleteChatMemberCanReadAllGroupMessages: false,
             deleteChatMemberSupportsInlineQueries: false
-        },
-        emailVerification: {
-            enabled: false,
-            allowMasking: true
         }
     },
     featureFlags: {
@@ -316,7 +313,6 @@ const defaultData = {
         admin_broadcast: true,
         admin_upload_file: true,
         admin_group_controller: true,
-        emailVerification: false, // User requested it to be off by default
         // User Features
         buy_cards: true,
         buy_vpn: true,
@@ -598,8 +594,9 @@ class Database {
         }
         if (!this.data.apiKeys.requiredChannel) this.data.apiKeys.requiredChannel = '@AutosVerify';
         if (!this.data.apiKeys.requiredGroup) this.data.apiKeys.requiredGroup = '@AutosVerifyCh';
-        if (!this.data.apiKeys.backupBotToken) this.data.apiKeys.backupBotToken = '8395111217:AAFQLisYZDcBa2krRZrQ4QfUIDcxg0gdKM4';
-        if (!this.data.apiKeys.miniAppUrl) this.data.apiKeys.miniAppUrl = 'https://autosverify.up.railway.app';
+        if (this.data.apiKeys.adminId === undefined) this.data.apiKeys.adminId = defaultData.apiKeys.adminId;
+        if (this.data.apiKeys.backupBotToken === undefined) this.data.apiKeys.backupBotToken = defaultData.apiKeys.backupBotToken;
+        if (this.data.apiKeys.miniAppUrl === undefined) this.data.apiKeys.miniAppUrl = 'https://autosverify.up.railway.app';
 
         await this.save(true);
 

@@ -4,7 +4,7 @@
       "id": 123,
       "balance": 50,
       "balance_tokens": 50,
-      "joinedAt": 1796135649767,
+      "joinedAt": 1796312293819,
       "referrer": null,
       "lastDaily": 0,
       "tasksDone": [],
@@ -18,7 +18,7 @@
       "adminVerified": false,
       "isSuspended": false,
       "language": "en",
-      "lastActive": 1796135703218,
+      "lastActive": 1796312293882,
       "dailyStreak": 0,
       "usd": 0,
       "apiStatus": "allow",
@@ -27,51 +27,13 @@
           "type": "bonus",
           "amount": 50,
           "reward": "+50 Tokens",
-          "date": 1796135649767,
+          "date": 1796312293820,
           "detail": "Welcome Bonus"
         }
       ],
-      "referralCode": "ref_MQTXKW",
+      "referralCode": "ref_NTTVER",
       "country": "USA",
       "firstName": "Test",
-      "lastName": "",
-      "tokens": 50,
-      "welcomeClaimed": true
-    },
-    "999999": {
-      "id": 999999,
-      "balance": 50,
-      "balance_tokens": 50,
-      "joinedAt": 1796135652380,
-      "referrer": null,
-      "lastDaily": 0,
-      "tasksDone": [],
-      "referralCount": 0,
-      "referredBy": null,
-      "username": "tester",
-      "successfulVerifications": 0,
-      "failedVerifications": 0,
-      "cardsPurchased": 0,
-      "blocked": false,
-      "adminVerified": false,
-      "isSuspended": false,
-      "language": "en",
-      "lastActive": 1796135705732,
-      "dailyStreak": 0,
-      "usd": 0,
-      "apiStatus": "allow",
-      "history": [
-        {
-          "type": "bonus",
-          "amount": 50,
-          "reward": "+50 Tokens",
-          "date": 1796135652380,
-          "detail": "Welcome Bonus"
-        }
-      ],
-      "referralCode": "ref_CLX1JV",
-      "country": "USA",
-      "firstName": "Tester",
       "lastName": "",
       "tokens": 50,
       "welcomeClaimed": true
@@ -83,8 +45,8 @@
       "tokens": 5000,
       "gems": 100,
       "isPremium": true,
-      "registrationDate": "12/1/2026, 2:34:02 PM",
-      "lastActive": 1796135642530
+      "registrationDate": "12/3/2026, 3:37:38 PM",
+      "lastActive": 1796312258396
     }
   },
   "groups": {
@@ -93,16 +55,16 @@
       "title": "@AutosVerify",
       "type": "channel",
       "memberCount": 0,
-      "addedAt": 1796135661345,
-      "lastActive": 1796135661345
+      "addedAt": 1796312278281,
+      "lastActive": 1796312278281
     },
     "@AutosVerifyCh": {
       "id": "@AutosVerifyCh",
       "title": "@AutosVerifyCh",
       "type": "group",
       "memberCount": 0,
-      "addedAt": 1796135661345,
-      "lastActive": 1796135661345
+      "addedAt": 1796312278281,
+      "lastActive": 1796312278281
     }
   },
   "moderationStats": {
@@ -112,7 +74,7 @@
   "settings": {
     "dailyBonus": 50,
     "refBonus": 50,
-    "systemVersion": 1796135705734,
+    "systemVersion": 1796312293884,
     "taskReward": 10,
     "adReward": 5,
     "zeroBalanceAdReward": 5,
@@ -200,37 +162,10 @@
       "amount": 500,
       "type": "deposit",
       "status": "completed",
-      "timestamp": "12/1/2026, 2:34:02 PM"
+      "timestamp": "12/3/2026, 3:37:38 PM"
     }
   ],
-  "serverLogs": [
-    {
-      "id": "17961356425328ix17",
-      "timestamp": "12/1/2026, 2:34:02 PM",
-      "type": "error",
-      "message": "API Connection Timeout (Mock): Reflected in logs for testing.",
-      "context": {
-        "endpoint": "/api/test"
-      },
-      "status": "solved"
-    },
-    {
-      "id": "1796135642531lw4qz",
-      "timestamp": "12/1/2026, 2:34:02 PM",
-      "type": "warn",
-      "message": "Database size initial check: Minimum size met.",
-      "context": {},
-      "status": "unsolved"
-    },
-    {
-      "id": "1796135642530ca4ce",
-      "timestamp": "12/1/2026, 2:34:02 PM",
-      "type": "info",
-      "message": "System initialization successful. Free world data applied.",
-      "context": {},
-      "status": "unsolved"
-    }
-  ],
+  "serverLogs": [],
   "vpnAccounts": {
     "nordvpn": [],
     "expressvpn": [],
@@ -258,6 +193,7 @@
   },
   "manualNumbers": [],
   "apiKeys": {
+    "adminId": "8125978050",
     "openRouterKey": "",
     "bytezKey": "",
     "miniAppUrl": "https://autosverify.up.railway.app",
@@ -382,7 +318,7 @@
       "nagad": 1
     },
     "welcomeCredits": 50,
-    "botName": "Autos Verify",
+    "botName": "Auto Verify",
     "requireTelegram": true,
     "autoApproveJoinRequests": true,
     "motherEmailConfigs": {
@@ -488,20 +424,30 @@
       "deleteChatMemberCanReadAllGroupMessages": false,
       "deleteChatMemberSupportsInlineQueries": false
     },
-    "emailVerification": {
-      "enabled": false,
-      "allowMasking": true
-    },
-    "_sessionSecret": "452756339de7c31c74c0c1b4cc2575d5d4e3ec89a1208bb2a60c40c76b05bff6",
-    "dbAutoBackup": {
-      "enabled": false,
-      "backupDays": 1,
-      "backupTime": "06:00",
-      "keep": 1,
-      "lastBackupAt": 0,
-      "lastBackupFile": "",
-      "nextBackupAt": 0
-    }
+    "_sessionSecret": "e502f0508ffb30a418340dce861dbfad8afa01108bd7f085ec080927d50bd865",
+    "aiAgents": [
+      {
+        "id": "jarvis-core",
+        "name": "J.A.R.V.I.S.",
+        "role": "Master Automation & System Commander",
+        "icon": "fa-microchip",
+        "accent": "#38bdf8",
+        "model": "gemini-4-hydrogen",
+        "voice": "Zephyr",
+        "language": "auto",
+        "systemPrompt": "You are J.A.R.V.I.S., an intelligent, concise, loyal executive AI commander controlling the Auto Verify Telegram Bot & Web Suite. Understand both Bengali (Bangla) and English fluently, reply in the user's language, analyze attached screenshots/images accurately, and always use your software tools when asked to inspect stats, manage users, process deposits/verifications, send broadcasts, control groups/livestreams, adjust settings, or navigate admin pages. Confirm every completed action clearly.",
+        "permissions": {
+          "users": true,
+          "finance": true,
+          "broadcast": true,
+          "groups": true,
+          "settings": true
+        },
+        "createdAt": 1796312277567,
+        "updatedAt": 1796312277567
+      }
+    ],
+    "activeAgentId": "jarvis-core"
   },
   "featureFlags": {
     "tempMail": true,
@@ -539,7 +485,6 @@
     "live2fa": true,
     "liveInstagram": true,
     "proxyChecker": true,
-    "emailVerification": false,
     "depositBinance": true,
     "depositCrypto": true,
     "transferTokens": true,

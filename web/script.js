@@ -961,6 +961,7 @@ const PAGE_PARENT_MAP = {
     'botHosting': 'home',
     'pyrogram': 'home',
     'telegramOsint': 'home',
+    'bomber': 'home',
     'numberOsint': 'home',
     'liveLocation': 'home',
     'cardDetail': 'vccCards',
@@ -1014,8 +1015,7 @@ function applyFeatureFlagsToHome() {
         { keys: ['home_smmInstagram', 'smmInstagram', 'home_aiPhoto'], selector: '[onclick="nav(\'smmInstagram\')"]' },
         { keys: ['home_websiteTraffic', 'websiteTraffic', 'home_aiVideo'], selector: '[onclick="nav(\'websiteTraffic\')"]' },
         { keys: ['home_liveSmsBot', 'liveSmsBot'], selector: '[onclick="nav(\'liveSmsBot\')"]' },
-        { keys: ['home_botHosting', 'botHosting'], selector: '[onclick="nav(\'botHosting\')"]' },
-        { keys: ['emailVerification'], selector: '#emailVerificationCard' }
+        { keys: ['home_botHosting', 'botHosting'], selector: '[onclick="nav(\'botHosting\')"]' }
     ];
     mappings.forEach(item => {
         const els = document.querySelectorAll(item.selector);
@@ -1054,140 +1054,6 @@ function ensureFeatureFlagsLoaded() {
 // ==========================================
 // END OF LOAD FEATURE FLAGS
 // ==========================================
-
-// ==========================================
-// EMAIL VERIFICATION & OTP RETRIEVER (MOVED HIGHER)
-// ==========================================
-function openEmailVerification() {
-    if (!checkFeatureOrComingSoon('emailVerification', 'Email Verification & OTP Retriever')) return;
-    nav('emailVerification');
-}
-
-function toggleEvHideEmail(isHidden) {
-    const input = document.getElementById('evPersonalEmail');
-    if (!input) return;
-    if (isHidden) {
-        input.type = 'password';
-        showToast('🔒 Personal email hidden / masked for security');
-    } else {
-        input.type = 'email';
-        showToast('👁️ Personal email visible');
-    }
-}
-
-let _evPollInterval = null;
-
-function runEmailVerificationCheck() {
-    const personalEmailInput = document.getElementById('evPersonalEmail');
-    const appPasswordInput = document.getElementById('evAppPassword');
-    const targetEmailInput = document.getElementById('evTargetEmail');
-    
-    const personalEmail = personalEmailInput ? personalEmailInput.value.trim() : '';
-    const appPassword = appPasswordInput ? appPasswordInput.value.trim() : '';
-    const targetEmail = targetEmailInput ? targetEmailInput.value.trim() : '';
-    
-    const statusEl = document.getElementById('evStatusMsg');
-    const codeEl = document.getElementById('evCodeDisplay');
-    const btnEl = document.getElementById('evGetOtpBtn');
-    const senderEl = document.getElementById('evDetailSender');
-    const subjectEl = document.getElementById('evDetailSubject');
-    const timeEl = document.getElementById('evDetailTime');
-
-    if (!personalEmail || !appPassword) {
-        showToast('⚠️ Please enter your personal email and app password');
-        return;
-    }
-    if (!targetEmail) {
-        showToast('⚠️ Please enter target sender email (company)');
-        return;
-    }
-
-    if (btnEl) {
-        btnEl.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking Inbox (1 Min)...';
-        btnEl.disabled = true;
-    }
-    if (statusEl) {
-        statusEl.innerHTML = 'Status: Connected to IMAP/Inbox. Listening for verification codes from <strong>' + targetEmail + '</strong>... (Auto-stops in 1 min)';
-    }
-
-    let pollCount = 0;
-    const maxPolls = 24; // 24 * 2.5s = 60 seconds (1 minute)
-
-    if (_evPollInterval) clearInterval(_evPollInterval);
-
-    _evPollInterval = setInterval(async () => {
-        pollCount++;
-        try {
-            const res = await apiFetch('/api/email-verification/check', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    userId: window.userData?.id || 'guest',
-                    personalEmail,
-                    appPassword,
-                    targetEmail
-                })
-            });
-            const data = await res.json();
-            if (data.success && data.otp) {
-                if (codeEl) codeEl.textContent = data.otp;
-                if (senderEl) senderEl.textContent = data.sender || targetEmail;
-                if (subjectEl) subjectEl.textContent = data.subject || 'Confirmation Code';
-                if (timeEl) timeEl.textContent = data.time || new Date().toLocaleTimeString();
-                if (statusEl) statusEl.innerHTML = '<span style="color:#10b981; font-weight:700;">✅ Verification code successfully captured!</span>';
-                showToast('🎉 OTP Code captured: ' + data.otp);
-                
-                clearInterval(_evPollInterval);
-                _evPollInterval = null;
-                if (btnEl) {
-                    btnEl.innerHTML = '<i class="fas fa-bolt"></i> GET OTP CODE (AUTO 1-MIN)';
-                    btnEl.disabled = false;
-                }
-                return;
-            }
-        } catch (e) {
-            console.error('EV poll error:', e);
-        }
-
-        if (pollCount >= maxPolls) {
-            clearInterval(_evPollInterval);
-            _evPollInterval = null;
-            if (btnEl) {
-                btnEl.innerHTML = '<i class="fas fa-bolt"></i> GET OTP CODE (AUTO 1-MIN)';
-                btnEl.disabled = false;
-            }
-            if (statusEl) {
-                statusEl.innerHTML = '⏱️ Auto-detection finished (1 min). Click GET OTP anytime to check again.';
-            }
-            showToast('⏱️ Auto-detection finished (1 min).');
-        }
-    }, 2500);
-}
-
-function copyEvCode() {
-    const displayEl = document.getElementById('evCodeDisplay');
-    const code = displayEl ? displayEl.textContent.trim() : '';
-    if (!code || code === '------') {
-        showToast('❌ No OTP code to copy yet');
-        return;
-    }
-    navigator.clipboard.writeText(code).then(() => {
-        showToast('📋 Copied OTP code: ' + code);
-    }).catch(() => {
-        const ta = document.createElement('textarea');
-        ta.value = code;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        showToast('📋 Copied OTP code: ' + code);
-    });
-}
-
-window.openEmailVerification = openEmailVerification;
-window.toggleEvHideEmail = toggleEvHideEmail;
-window.runEmailVerificationCheck = runEmailVerificationCheck;
-window.copyEvCode = copyEvCode;
 
 function checkFeatureOrComingSoon(flagKey, title) {
     // Default enabled when flags not loaded
@@ -1470,6 +1336,7 @@ const PAGE_TITLES = {
     'apiKeyPage': 'API MANAGEMENT',
     'pyrogram': 'PYROGRAM TOKEN',
     'telegramOsint': 'TELEGRAM OSINT',
+    'bomber': 'BOMBER',
     'numberOsint': 'NUMBER CHECKER',
     'numberChecker': 'NUMBER CHECKER',
     'liveLocation': 'LIVE LOCATION'
@@ -1932,7 +1799,7 @@ function showPage(targetId) {
         'aiPhotoGenerator', 'aiVideoGenerator', 'quiz', 'scratch',
         'referralLeaderboard', 'quizLeaderboard',
         'live2fa', 'liveInstagram', 'proxyChecker',
-        'pyrogram', 'botHosting', 'telegramOsint', 'numberOsint', 'liveLocation',
+        'pyrogram', 'botHosting', 'telegramOsint', 'bomber', 'numberOsint', 'liveLocation',
         'accountDetail', 'transfer', 'localPayment', 'messages'];
 
     if (targetId === 'home') {
@@ -6029,7 +5896,27 @@ function renderBalances() {
     _setTextIfChanged(document.getElementById('trafficUserGems'), formattedGems + ' Gems');
     _setTextIfChanged(document.getElementById('lsbUserBalance'), formattedTokens + ' TC');
     _setTextIfChanged(document.getElementById('lsbGemBalance'), formattedGems + ' 💎');
-    _setTextIfChanged(document.getElementById('numCheckerGemBalance'), formattedGems + ' 💎');
+
+    const updateToolBalanceDisplay = (balId, lblId, currencyKey, defaultCur) => {
+        const balEl = document.getElementById(balId);
+        const lblEl = document.getElementById(lblId);
+        const cur = String(window[currencyKey] || defaultCur || 'Gems').toLowerCase();
+        if (cur === 'usd') {
+            if (lblEl) _setTextIfChanged(lblEl, 'Your Balance');
+            if (balEl) _setTextIfChanged(balEl, formattedUsd);
+        } else if (cur === 'token' || cur === 'tokens') {
+            if (lblEl) _setTextIfChanged(lblEl, 'Your Tokens');
+            if (balEl) _setTextIfChanged(balEl, formattedTokens + ' TC');
+        } else {
+            if (lblEl) _setTextIfChanged(lblEl, 'Your Gems');
+            if (balEl) _setTextIfChanged(balEl, formattedGems + ' 💎');
+        }
+    };
+    updateToolBalanceDisplay('numCheckerGemBalance', 'numCheckerBalanceLabel', '_numberCheckerCurrency', 'Gems');
+    updateToolBalanceDisplay('telegramOsintGemBalance', 'telegramOsintBalanceLabel', '_telegramOsintCurrency', 'Gems');
+    updateToolBalanceDisplay('bomberGemBalance', 'bomberBalanceLabel', '_bomberCurrency', 'Gems');
+    updateToolBalanceDisplay('liveLocationGemBalance', 'liveLocationBalanceLabel', '_liveLocationCurrency', 'Gems');
+    _setTextIfChanged(document.getElementById('bhGemBalance'), formattedGems + ' 💎');
 }
 
 
@@ -6530,6 +6417,63 @@ function syncAdminData() {
                         : `${pcCostVal} ${getCurrencyLabel(pcCurrencyRaw)} / Proxy`);
                 if (document.getElementById('cost-proxyChecker')) document.getElementById('cost-proxyChecker').innerText = pcText;
                 if (document.getElementById('proxyCheckerCostBadge')) document.getElementById('proxyCheckerCostBadge').innerText = pcText;
+
+                const formatCheckCost = (rawAmt, rawCurr) => {
+                    const amt = Number(rawAmt);
+                    const cur = String(rawCurr || 'Gems').toLowerCase();
+                    if (cur === 'free' || isNaN(amt) || amt <= 0) return { badge: 'Free', short: 'Free', hint: 'Free to check.' };
+                    if (cur === 'usd') return { badge: `$${amt} / Check`, short: `$${amt}`, hint: `$${amt} is deducted per check.` };
+                    if (cur === 'token' || cur === 'tokens') return { badge: `${amt} TC / Check`, short: `${amt} TC`, hint: `${amt} TC (Tokens) deducted per check.` };
+                    return { badge: `${amt} 💎 / Check`, short: `${amt} 💎`, hint: `${amt} 💎 (Gem) is deducted per check.` };
+                };
+
+                const ncCostVal = c.numberChecker !== undefined ? Number(c.numberChecker) : 1;
+                const ncCurrencyRaw = String(c.numberCheckerCurrency || 'Gems');
+                window._numberCheckerCost = ncCostVal;
+                window._numberCheckerCurrency = ncCurrencyRaw.toLowerCase();
+                const ncFmt = formatCheckCost(ncCostVal, ncCurrencyRaw);
+                if (document.getElementById('numCheckerCostBadge')) document.getElementById('numCheckerCostBadge').innerText = ncFmt.badge;
+                if (document.getElementById('numCheckerCostHint')) document.getElementById('numCheckerCostHint').innerText = ncFmt.hint;
+                if (document.getElementById('numCheckerBtnCost')) document.getElementById('numCheckerBtnCost').innerText = ncFmt.short;
+
+                const tgCostVal = c.telegramOsint !== undefined ? Number(c.telegramOsint) : 10;
+                const tgCurrencyRaw = String(c.telegramOsintCurrency || 'Gems');
+                window._telegramOsintCost = tgCostVal;
+                window._telegramOsintCurrency = tgCurrencyRaw.toLowerCase();
+                const tgFmt = formatCheckCost(tgCostVal, tgCurrencyRaw);
+                if (document.getElementById('telegramOsintCostBadge')) document.getElementById('telegramOsintCostBadge').innerText = tgFmt.badge;
+
+                const bomberCostVal = c.bomber !== undefined ? Number(c.bomber) : 1;
+                const bomberCurrencyRaw = String(c.bomberCurrency || 'Gems');
+                window._bomberCost = bomberCostVal;
+                window._bomberCurrency = bomberCurrencyRaw.toLowerCase();
+                const formatBomberCost = (rawAmt, rawCurr) => {
+                    const amt = Number(rawAmt);
+                    const cur = String(rawCurr || 'Gems').toLowerCase();
+                    if (cur === 'free' || isNaN(amt) || amt <= 0) return { badge: 'Free / SMS', hint: 'Free per SMS (Interactive UI Simulation).', unit: 'Free' };
+                    if (cur === 'usd') return { badge: `$${amt} / SMS`, hint: `$${amt} rate per SMS (Interactive UI Simulation).`, unit: '$' };
+                    if (cur === 'token' || cur === 'tokens') return { badge: `${amt} TC / SMS`, hint: `${amt} TC (Tokens) rate per SMS (Interactive UI Simulation).`, unit: 'TC' };
+                    return { badge: `${amt} 💎 / SMS`, hint: `${amt} 💎 (Gem) rate per SMS (Interactive UI Simulation).`, unit: '💎' };
+                };
+                const bmFmt = formatBomberCost(bomberCostVal, bomberCurrencyRaw);
+                if (document.getElementById('bomberCostBadge')) document.getElementById('bomberCostBadge').innerText = bmFmt.badge;
+                if (document.getElementById('bomberCostHint')) document.getElementById('bomberCostHint').innerText = bmFmt.hint;
+
+                const locCostVal = c.liveLocation !== undefined ? Number(c.liveLocation) : 10;
+                const locCurrencyRaw = String(c.liveLocationCurrency || 'Gems');
+                window._liveLocationCost = locCostVal;
+                window._liveLocationCurrency = locCurrencyRaw.toLowerCase();
+                const locFmt = formatCheckCost(locCostVal, locCurrencyRaw);
+                if (document.getElementById('liveLocationCostBadge')) document.getElementById('liveLocationCostBadge').innerText = locFmt.badge;
+
+                const bhDailyRate = c.bhGemsPerDay !== undefined ? Number(c.bhGemsPerDay) : (c.bhGemsPerHour !== undefined ? Number(c.bhGemsPerHour) : 1);
+                const bhRateNum = isNaN(bhDailyRate) || bhDailyRate < 0 ? 1 : bhDailyRate;
+                window._bhGemsPerDay = bhRateNum;
+                if (document.getElementById('bhCostRateSubtitle')) document.getElementById('bhCostRateSubtitle').innerText = `${bhRateNum} 💎 / 24h`;
+                if (document.getElementById('bhRateBadge')) document.getElementById('bhRateBadge').innerText = `${bhRateNum} 💎 / 24h`;
+                const bhInfoSpan = document.querySelector('#botHostingPage .bh-cost-info');
+                if (bhInfoSpan) bhInfoSpan.innerText = `${bhRateNum} 💎 Gem per 24 hours. Bot runs on an external server selected in next step.`;
+
                 if (typeof renderBalances === 'function') renderBalances();
                 // Also update verify page cost labels
                 const el2fa = document.getElementById('verify-cost-2fa');
@@ -6922,22 +6866,22 @@ async function buyAdminShopItem(itemId, price, currency) {
             const acc = data.account;
 
             if (acc) {
-                // --- NEW: Virtual Card (vcard accountType) ---
+                acc.itemId = acc.itemId || itemId;
+                acc.boughtAt = acc.boughtAt || data.boughtAt || Date.now();
+
                 if (acc.accountType === 'vcard') {
                     showVirtualCardModal(data.itemName || itemId, acc);
                     return;
                 }
-                // --- NEW: Passive Card ---
                 if (acc.accountType === 'passivecard') {
                     showPassiveCardModal(data.itemName || itemId, acc);
                     return;
                 }
 
-                // Only treat as VCC card if email contains pipe-delimiter (card format: number|month|year|cvv)
-                const isVCCItem = acc.email && acc.email.includes('|');
+                // Treat as pipe-delimited VCC card ONLY when not proxy/license/other custom format
+                const isVCCItem = acc.accountType !== 'proxy' && acc.accountType !== 'license' && acc.email && acc.email.includes('|');
 
                 if (isVCCItem) {
-                    // Parse pipe-delimited card data
                     const parts = acc.email.split('|');
                     const cardNumber = parts[0] || '';
                     const cardMonth = parts[1] || 'MM';
@@ -6973,11 +6917,9 @@ async function buyAdminShopItem(itemId, price, currency) {
                         if (gb) { gb.innerHTML = 'GENERATE AGAIN <i class="fas fa-sync-alt"></i>'; gb.style.background = 'linear-gradient(135deg,#f59e0b,#d97706)'; }
                     }, 200);
                 } else {
-                    // Normal account — show credential modal directly (email, password, 2FA)
                     showAccountCredentialModal(data.itemName || itemId, acc);
                 }
             } else {
-                // No account delivered (stock item without credentials)
                 showPurchaseSuccessModal(data.itemName || itemId, price, currency);
             }
         } else {
@@ -7061,108 +7003,152 @@ function totpSecondsLeft() {
 }
 window.totpSecondsLeft = totpSecondsLeft;
 
-// ─── Account Credential Modal (with live 2FA & Email Verification) ───────────
+function _escShopHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+window._escShopHtml = _escShopHtml;
+
+// ─── Account Credential Modal (with License Key, Proxy, & 2FA) ───────────
 function showAccountCredentialModal(itemName, acc) {
     const existing = document.getElementById('accCredModal');
     if (existing) existing.remove();
     if (_totpInterval) { clearInterval(_totpInterval); _totpInterval = null; }
 
-    const hasTwoFA = acc.twofa && acc.twofa.trim().length > 0;
-    const secret = hasTwoFA ? acc.twofa.trim() : '';
-
-    const ev = acc.emailVerification || {};
-    const hasEv = !!(ev.enabled && ev.personalEmail);
-    const showPersonalEmail = hasEv && (ev.showEmailToBuyer !== false && !ev.hidePersonalEmail);
+    acc = acc || {};
+    const accType = String(acc.accountType || '').toLowerCase();
+    const isLicense = accType === 'license' || !!(acc.licenseKey && !acc.password);
+    const isProxy = accType === 'proxy';
+    const twofaVal = String(acc.twofa || acc.twoFA || '').trim();
+    const hasTwoFA = !isProxy && !isLicense && twofaVal.length > 0;
 
     const modal = document.createElement('div');
     modal.id = 'accCredModal';
     modal.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.88);z-index:999999;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(12px);padding:16px;';
 
-    modal.innerHTML = `
-        <div style="background:linear-gradient(135deg,#1a1a2e,#16213e);border-radius:22px;padding:22px 20px;max-width:360px;width:100%;border:1px solid rgba(245,158,11,0.3);box-shadow:0 20px 60px rgba(0,0,0,0.7);">
+    let bodyHtml = '';
 
-            <!-- Header -->
-            <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:16px;">
-                <div>
-                    <div style="font-size:10px;color:#f59e0b;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:3px;">✅ Purchase Successful</div>
-                    <div style="color:#fff;font-size:16px;font-weight:800;">${itemName}</div>
+    if (isLicense) {
+        const keyVal = acc.licenseKey || acc.email || '';
+        bodyHtml = `
+            <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.35);border-radius:16px;padding:16px;margin-bottom:12px;text-align:center;">
+                <div style="width:44px;height:44px;border-radius:12px;background:rgba(245,158,11,0.18);display:flex;align-items:center;justify-content:center;margin:0 auto 10px;">
+                    <i class="fas fa-key" style="color:#fbbf24;font-size:18px;"></i>
                 </div>
-                <button onclick="document.getElementById('accCredModal').remove()" style="background:rgba(255,255,255,0.08);border:none;color:#9ca3af;width:28px;height:28px;border-radius:50%;cursor:pointer;font-size:14px;flex-shrink:0;margin-left:8px;">✕</button>
+                <div style="font-size:10px;color:#fbbf24;font-weight:800;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Your License Key</div>
+                <div id="cred-license" style="background:rgba(0,0,0,0.45);border:1px dashed rgba(245,158,11,0.45);border-radius:12px;padding:12px;font-family:monospace;font-size:15px;font-weight:800;color:#fff;word-break:break-all;margin-bottom:12px;">${_escShopHtml(keyVal)}</div>
+                <button onclick="credCopy('cred-license',this)" style="width:100%;padding:11px;background:linear-gradient(135deg,#f59e0b,#d97706);color:#000;border:none;border-radius:11px;font-weight:800;font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;">
+                    <i class="fas fa-copy"></i> Copy License Key
+                </button>
             </div>
-
-            <!-- Email / Username -->
+            ${acc.info ? `<div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:10px;border:1px solid rgba(255,255,255,0.07);font-size:12px;color:#d1d5db;word-break:break-word;">${_escShopHtml(acc.info)}</div>` : ''}
+        `;
+    } else if (isProxy) {
+        const proto = (acc.proxyProtocol || 'socks5').toLowerCase();
+        const ipPort = acc.email || '';
+        const pUser = acc.password || '';
+        const pPass = twofaVal;
+        const authPart = pUser ? (pPass ? `${pUser}:${pPass}@` : `${pUser}@`) : '';
+        const fullUrl = `${proto}://${authPart}${ipPort}`;
+        bodyHtml = `
+            <div style="background:rgba(139,92,246,0.08);border:1px solid rgba(139,92,246,0.3);border-radius:14px;padding:12px 14px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;">
+                <div>
+                    <div style="font-size:9px;color:#a78bfa;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;">Protocol</div>
+                    <div style="color:#fff;font-size:15px;font-weight:800;font-family:monospace;">${_escShopHtml(proto.toUpperCase())}</div>
+                </div>
+                <button onclick="credCopyText('${_escShopHtml(fullUrl).replace(/'/g, "\\'")}',this)" style="background:rgba(139,92,246,0.22);border:1px solid rgba(139,92,246,0.4);color:#ddd6fe;padding:7px 12px;border-radius:10px;font-size:11px;font-weight:700;cursor:pointer;">
+                    <i class="fas fa-copy" style="margin-right:4px;"></i> Copy URL
+                </button>
+            </div>
+            ${ipPort ? `
+            <div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:8px;border:1px solid rgba(255,255,255,0.07);">
+                <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;margin-bottom:5px;">HOST / IP:PORT</div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="cred-email" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;font-family:monospace;">${_escShopHtml(ipPort)}</span>
+                    <button onclick="credCopy('cred-email',this)" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);color:#f59e0b;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
+                        <i class="fas fa-copy"></i>
+                    </button>
+                </div>
+            </div>` : ''}
+            ${pUser ? `
+            <div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:8px;border:1px solid rgba(255,255,255,0.07);">
+                <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;margin-bottom:5px;">PROXY USERNAME</div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="cred-pass" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;font-family:monospace;">${_escShopHtml(pUser)}</span>
+                    <button onclick="credCopy('cred-pass',this)" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);color:#f59e0b;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
+                        <i class="fas fa-copy"></i>
+                    </button>
+                </div>
+            </div>` : ''}
+            ${pPass ? `
+            <div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:8px;border:1px solid rgba(255,255,255,0.07);">
+                <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;margin-bottom:5px;">PROXY PASSWORD</div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="cred-twofa" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;font-family:monospace;">${_escShopHtml(pPass)}</span>
+                    <button onclick="credCopy('cred-twofa',this)" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);color:#f59e0b;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
+                        <i class="fas fa-copy"></i>
+                    </button>
+                </div>
+            </div>` : ''}
+        `;
+    } else {
+        const emailTitle = accType === 'gmail' ? 'GOOGLE EMAIL' : accType === 'instagram' ? 'INSTAGRAM USERNAME' : accType === 'facebook' ? 'FACEBOOK EMAIL / ID' : 'EMAIL / USERNAME';
+        bodyHtml = `
             ${acc.email ? `
             <div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:8px;border:1px solid rgba(255,255,255,0.07);">
-                <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">EMAIL</div>
+                <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">${emailTitle}</div>
                 <div style="display:flex;align-items:center;gap:8px;">
-                    <span id="cred-email" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;">${acc.email}</span>
+                    <span id="cred-email" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;">${_escShopHtml(acc.email)}</span>
                     <button onclick="credCopy('cred-email',this)" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);color:#f59e0b;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
                         <i class="fas fa-copy"></i>
                     </button>
                 </div>
             </div>` : ''}
 
-            <!-- Password -->
             ${acc.password ? `
             <div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:8px;border:1px solid rgba(255,255,255,0.07);">
                 <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">PASSWORD</div>
                 <div style="display:flex;align-items:center;gap:8px;">
-                    <span id="cred-pass" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;">${acc.password}</span>
+                    <span id="cred-pass" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;">${_escShopHtml(acc.password)}</span>
                     <button onclick="credCopy('cred-pass',this)" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);color:#f59e0b;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
                         <i class="fas fa-copy"></i>
                     </button>
                 </div>
             </div>` : ''}
 
-            <!-- Personal Email (Only shown if showPersonalEmail is true) -->
-            ${showPersonalEmail ? `
-            <div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:8px;border:1px solid rgba(16,185,129,0.25);">
-                <div style="font-size:9px;color:#10b981;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">PERSONAL EMAIL</div>
+            ${acc.recoveryEmail ? `
+            <div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:8px;border:1px solid rgba(255,255,255,0.07);">
+                <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">RECOVERY EMAIL</div>
                 <div style="display:flex;align-items:center;gap:8px;">
-                    <span id="cred-p-email" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;">${ev.personalEmail}</span>
-                    <button onclick="credCopy('cred-p-email',this)" style="background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.25);color:#10b981;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
+                    <span id="cred-rec" style="color:#d1d5db;font-size:13px;font-weight:600;flex:1;word-break:break-all;">${_escShopHtml(acc.recoveryEmail)}</span>
+                    <button onclick="credCopy('cred-rec',this)" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);color:#f59e0b;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
                         <i class="fas fa-copy"></i>
                     </button>
                 </div>
             </div>` : ''}
 
-            <!-- Email Verification Get Code Button (Only if hasEv is true) -->
-            ${hasEv ? `
-            <div style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); border-radius:14px; padding:14px; margin-bottom:10px; text-align:center;">
-                <div style="font-size:10px; font-weight:800; color:#10b981; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:8px;">
-                    <i class="fas fa-envelope-open-text" style="margin-right:4px;"></i> Live Email Verification
-                </div>
-                <div id="evModalOtpDisplay" style="background:rgba(0,0,0,0.4); border:1px dashed rgba(16,185,129,0.4); border-radius:10px; padding:8px 12px; text-align:center; font-family:monospace; font-size:16px; font-weight:800; color:#34d399; margin-bottom:10px; min-height:36px; display:flex; align-items:center; justify-content:center;">
-                    ------
-                </div>
-                <button onclick="fetchPurchaseOtpCode('${(ev.personalEmail || '').replace(/'/g, "\\'")}', '${(ev.appPassword || '').replace(/'/g, "\\'")}', '${(ev.targetEmail || '').replace(/'/g, "\\'")}', this)" 
-                    style="width:100%; background:linear-gradient(135deg, #10b981, #059669); color:#fff; border:none; border-radius:10px; padding:10px; font-weight:800; font-size:12px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; box-shadow:0 4px 12px rgba(16,185,129,0.3);">
-                    <i class="fas fa-key"></i> GET CODE
-                </button>
+            ${acc.info ? `
+            <div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:8px;border:1px solid rgba(255,255,255,0.07);">
+                <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">DETAILS / NOTES</div>
+                <div style="color:#e5e7eb;font-size:13px;word-break:break-word;white-space:pre-line;">${_escShopHtml(acc.info)}</div>
             </div>` : ''}
 
-            <!-- 2FA Section -->
             ${hasTwoFA ? `
             <div style="background:rgba(0,0,0,0.3);border-radius:12px;padding:11px 14px;margin-bottom:10px;border:1px solid rgba(255,255,255,0.07);">
-                <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">2FA</div>
+                <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">2FA SECRET</div>
                 <div style="display:flex;align-items:center;gap:8px;">
-                    <span id="cred-twofa" style="color:#fff;font-size:13px;font-weight:600;flex:1;word-break:break-all;font-family:monospace;">${acc.twofa}</span>
+                    <span id="cred-twofa" style="color:#fff;font-size:13px;font-weight:600;flex:1;word-break:break-all;font-family:monospace;">${_escShopHtml(twofaVal)}</span>
                     <button onclick="credCopy('cred-twofa',this)" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.25);color:#f59e0b;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
                         <i class="fas fa-copy"></i>
                     </button>
                 </div>
             </div>
-
-            <!-- GET CODE — separate section, centered -->
             <div style="text-align:center;margin-bottom:10px;">
-                <button onclick="toggleTotpInline('${secret.replace(/'/g, "\\'")}', this)"
+                <button onclick="toggleTotpInline('${twofaVal.replace(/'/g, "\\'")}', this)"
                     id="getCodeBtn"
                     style="display:inline-flex;align-items:center;gap:6px;padding:7px 18px;background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.4);color:#10b981;border-radius:20px;cursor:pointer;font-size:12px;font-weight:700;letter-spacing:0.5px;transition:all 0.2s;">
                     <i class="fas fa-shield-alt" style="font-size:11px;"></i> GET CODE
                 </button>
             </div>
-
-            <!-- Inline TOTP panel (hidden by default) -->
             <div id="totp-inline-panel" style="display:none;background:rgba(16,185,129,0.06);border:1px solid rgba(16,185,129,0.2);border-radius:14px;padding:16px;margin-bottom:10px;text-align:center;">
                 <div style="font-size:9px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:10px;">Live 2FA Code</div>
                 <div style="display:flex;align-items:center;justify-content:center;gap:12px;margin-bottom:12px;">
@@ -7177,8 +7163,19 @@ function showAccountCredentialModal(itemName, acc) {
                 </div>
                 <div style="font-size:10px;color:#6b7280;">Refreshes in <span id="totp-countdown">30</span>s</div>
             </div>` : ''}
+        `;
+    }
 
-            <!-- Close -->
+    modal.innerHTML = `
+        <div style="background:linear-gradient(135deg,#1a1a2e,#16213e);border-radius:22px;padding:22px 20px;max-width:365px;width:100%;border:1px solid rgba(245,158,11,0.3);box-shadow:0 20px 60px rgba(0,0,0,0.7);max-height:90vh;overflow-y:auto;">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:16px;">
+                <div>
+                    <div style="font-size:10px;color:#f59e0b;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:3px;">✅ Purchase Successful</div>
+                    <div style="color:#fff;font-size:16px;font-weight:800;">${_escShopHtml(itemName)}</div>
+                </div>
+                <button onclick="document.getElementById('accCredModal').remove()" style="background:rgba(255,255,255,0.08);border:none;color:#9ca3af;width:28px;height:28px;border-radius:50%;cursor:pointer;font-size:14px;flex-shrink:0;margin-left:8px;">✕</button>
+            </div>
+            ${bodyHtml}
             <button onclick="document.getElementById('accCredModal').remove()"
                 style="width:100%;padding:11px;background:rgba(255,255,255,0.06);color:#9ca3af;border:1px solid rgba(255,255,255,0.08);border-radius:12px;font-weight:700;font-size:13px;cursor:pointer;margin-top:4px;">
                 Close
@@ -7189,42 +7186,6 @@ function showAccountCredentialModal(itemName, acc) {
     modal.addEventListener('click', e => { if (e.target === modal) modal.remove(); });
 }
 window.showAccountCredentialModal = showAccountCredentialModal;
-
-window.fetchPurchaseOtpCode = async function(personalEmail, appPassword, targetEmail, btn) {
-    if (!personalEmail || !appPassword) {
-        return window.showToast ? window.showToast('⚠️ Email verification credentials missing', 'error') : alert('Email verification credentials missing');
-    }
-    const origText = btn.innerHTML;
-    btn.disabled = true;
-    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking Inbox...';
-    
-    try {
-        const res = await apiFetch('/api/email-verification/check', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ personalEmail, appPassword, targetEmail })
-        });
-        const data = await res.json();
-        
-        const display = document.getElementById('evModalOtpDisplay') || document.getElementById('modalOtpCodeDisplay');
-        
-        if (data.success && data.otp) {
-            if (display) {
-                display.innerHTML = `<span style="letter-spacing:3px; color:#34d399; font-size:20px; font-weight:900;">${data.otp}</span>
-                <button onclick="credCopyText('${data.otp}', this)" style="margin-left:10px; background:rgba(16,185,129,0.2); border:1px solid rgba(16,185,129,0.4); color:#a7f3d0; padding:2px 8px; border-radius:6px; font-size:11px; cursor:pointer;"><i class="fas fa-copy"></i> Copy</button>`;
-            }
-            if (window.showToast) window.showToast('🎉 Verification code captured: ' + data.otp);
-        } else {
-            if (display) display.innerHTML = `<span style="color:#ef4444; font-size:12px;">No code received yet. Try again in 5s.</span>`;
-            if (window.showToast) window.showToast('⚠️ ' + (data.message || 'No code found yet'), 'error');
-        }
-    } catch (e) {
-        if (window.showToast) window.showToast('❌ Connection error fetching code', 'error');
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = origText;
-    }
-};
 
 // Toggle inline TOTP panel
 function toggleTotpInline(secret, btn) {
@@ -8147,16 +8108,9 @@ async function loadMyPurchases() {
         container.innerHTML = purchases.map((p, idx) => {
             const d = p.details || {};
             const date = new Date(p.boughtAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-            const fields = [
-                d.email ? { label: 'Email', val: d.email } : null,
-                d.password ? { label: 'Password', val: d.password } : null,
-                d.twoFA ? { label: '2FA', val: d.twoFA } : null,
-                d.cardNumber ? { label: 'Card', val: d.cardNumber } : null,
-                d.cardExpiry ? { label: 'Expiry', val: d.cardExpiry } : null,
-                d.cardCVV ? { label: 'CVV', val: d.cardCVV } : null,
-            ].filter(Boolean);
+            const pType = String(d.accountType || '').toLowerCase();
+            const pIcon = pType === 'vcard' ? 'fa-credit-card' : pType === 'passivecard' ? 'fa-sim-card' : pType === 'license' ? 'fa-key' : pType === 'proxy' ? 'fa-server' : 'fa-shopping-bag';
 
-            // Encode purchase data for click-to-view
             const pEncoded = encodeURIComponent(JSON.stringify(p));
 
             return `
@@ -8164,11 +8118,11 @@ async function loadMyPurchases() {
                 <div style="display:flex; align-items:center; justify-content:space-between;">
                     <div style="display:flex; align-items:center; gap:10px;">
                         <div style="width:40px; height:40px; background:rgba(245,158,11,0.15); border-radius:50%; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
-                            <i class="fas fa-shopping-bag" style="color:#f59e0b; font-size:16px;"></i>
+                            <i class="fas ${pIcon}" style="color:#f59e0b; font-size:16px;"></i>
                         </div>
                         <div>
-                            <div style="font-weight:700; font-size:14px; color:#fff;">${p.itemType}</div>
-                            <div style="font-size:11px; color:#6b7280; margin-top:2px;">${date}</div>
+                            <div style="font-weight:700; font-size:14px; color:#fff;">${_escShopHtml(p.itemType)}</div>
+                            <div style="font-size:11px; color:#6b7280; margin-top:2px;">${_escShopHtml(date)}</div>
                         </div>
                     </div>
                     <div style="display:flex; align-items:center; gap:8px;">
@@ -8208,7 +8162,11 @@ window.deleteUserPurchase = async function(boughtAt, saleId, email, event) {
 function viewPurchaseDetail(encoded) {
     try {
         const p = JSON.parse(decodeURIComponent(encoded));
-        const d = p.details || {};
+        const d = Object.assign({}, p.details || {}, {
+            itemId: (p.details && p.details.itemId) || p.itemId || '',
+            boughtAt: (p.details && p.details.boughtAt) || p.boughtAt || 0,
+            twofa: (p.details && (p.details.twofa || p.details.twoFA)) || ''
+        });
 
         if (d.accountType === 'vcard') {
             showVirtualCardModal(p.itemType, d, p);
@@ -8220,12 +8178,10 @@ function viewPurchaseDetail(encoded) {
             return;
         }
 
-        // If it's a card purchase (has cardRaw or email with |)
         const emailVal = d.email || '';
-        const isCard = emailVal.includes('|') || (p.cardRaw && p.cardRaw.startsWith('{'));
+        const isCard = d.accountType !== 'proxy' && d.accountType !== 'license' && (emailVal.includes('|') || (p.cardRaw && p.cardRaw.startsWith('{')));
 
         if (isCard || p.type === 'account_purchase') {
-            // Re-show as card detail
             reShowCardFromHistory({
                 email: emailVal,
                 password: d.password || '',
@@ -8234,57 +8190,7 @@ function viewPurchaseDetail(encoded) {
                 amount: 0
             });
         } else {
-            const ev = d.emailVerification || p.emailVerification || {};
-            const hasEv = !!(ev.enabled && ev.personalEmail);
-            const showPersonalEmail = hasEv && (ev.showEmailToBuyer !== false && !ev.hidePersonalEmail);
-
-            // Show as info modal
-            const fields = [
-                d.email ? { label: d.accountType === 'proxy' ? 'IP:Port' : (d.accountType === 'gmail' ? 'Google Email' : 'Email / Username'), val: d.email } : null,
-                d.password ? { label: d.accountType === 'proxy' ? 'Proxy Username' : 'Password', val: d.password } : null,
-                d.twoFA ? { label: d.accountType === 'proxy' ? 'Proxy Password' : '2FA Secret', val: d.twoFA } : null,
-                showPersonalEmail ? { label: 'Personal Email', val: ev.personalEmail } : null,
-                d.recoveryEmail ? { label: 'Recovery Email', val: d.recoveryEmail } : null,
-                d.proxyProtocol ? { label: 'Protocol', val: d.proxyProtocol.toUpperCase() } : null,
-                d.cardNumber ? { label: 'Card Number', val: d.cardNumber } : null,
-                d.cardExpiry ? { label: 'Expiry', val: d.cardExpiry } : null,
-                d.cardCVV ? { label: 'CVV', val: d.cardCVV } : null,
-            ].filter(Boolean);
-
-            const modal = document.createElement('div');
-            modal.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.85);z-index:999999;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(10px);padding:16px;';
-            const isFree = p.price === 0;
-            modal.innerHTML = `
-                <div style="background:linear-gradient(135deg,#1a1a2e,#16213e);border-radius:20px;padding:24px;max-width:360px;width:100%;border:1px solid rgba(245,158,11,0.3);">
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
-                        <h3 style="color:#f59e0b;font-size:16px;font-weight:800;margin:0;">${p.itemType}</h3>
-                        <button onclick="this.closest('div[style*=fixed]').remove()" style="background:rgba(255,255,255,0.1);border:none;color:#fff;width:28px;height:28px;border-radius:50%;cursor:pointer;font-size:14px;">✕</button>
-                    </div>
-                    ${fields.length > 0 ? fields.map(f => `
-                    <div style="background:rgba(0,0,0,0.3);border-radius:10px;padding:10px 14px;margin-bottom:8px;">
-                        <div style="font-size:10px;color:#6b7280;font-weight:700;text-transform:uppercase;margin-bottom:4px;">${f.label}</div>
-                        <div style="display:flex;align-items:center;gap:8px;">
-                            <span style="color:#fff;font-size:14px;flex:1;word-break:break-all;">${f.val}</span>
-                            <button onclick="histCopy('${f.val.replace(/'/g, "\\'")}',this)" style="background:none;border:none;color:#f59e0b;cursor:pointer;padding:4px;font-size:13px;flex-shrink:0;"><i class="fas fa-copy"></i></button>
-                        </div>
-                    </div>`).join('') : '<p style="color:#6b7280;text-align:center;padding:20px 0;">No details available</p>'}
-
-                    ${hasEv ? `
-                    <div style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); border-radius:14px; padding:14px; margin-top:12px; text-align:center;">
-                        <div style="font-size:10px; font-weight:800; color:#10b981; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:8px;">
-                            <i class="fas fa-envelope-open-text" style="margin-right:4px;"></i> Live Email Verification
-                        </div>
-                        <div id="evModalOtpDisplay" style="background:rgba(0,0,0,0.4); border:1px dashed rgba(16,185,129,0.4); border-radius:10px; padding:8px 12px; text-align:center; font-family:monospace; font-size:16px; font-weight:800; color:#34d399; margin-bottom:10px; min-height:36px; display:flex; align-items:center; justify-content:center;">
-                            ------
-                        </div>
-                        <button onclick="fetchPurchaseOtpCode('${(ev.personalEmail || '').replace(/'/g, "\\'")}', '${(ev.appPassword || '').replace(/'/g, "\\'")}', '${(ev.targetEmail || '').replace(/'/g, "\\'")}', this)" 
-                            style="width:100%; background:linear-gradient(135deg, #10b981, #059669); color:#fff; border:none; border-radius:10px; padding:10px; font-weight:800; font-size:12px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; box-shadow:0 4px 12px rgba(16,185,129,0.3);">
-                            <i class="fas fa-key"></i> GET CODE
-                        </button>
-                    </div>` : ''}
-                </div>`;
-            document.body.appendChild(modal);
-            modal.addEventListener('click', e => { if (e.target === modal) modal.remove(); });
+            showAccountCredentialModal(p.itemType, d);
         }
     } catch (e) {
         console.error('viewPurchaseDetail error:', e);
@@ -15817,7 +15723,7 @@ function _renderLsbBotCard(bot) {
         ? '<span style="font-size:12px; font-weight:800; color:#22c55e; display:inline-flex; align-items:center; gap:6px;"><span style="width:7px; height:7px; border-radius:50%; background:#22c55e; display:inline-block; box-shadow:0 0 8px #22c55e; animation:pulse 1.5s infinite;"></span>RUNNING</span>'
         : '<span style="font-size:12px; font-weight:800; color:#ef4444; display:inline-flex; align-items:center; gap:6px;"><span style="width:7px; height:7px; border-radius:50%; background:#ef4444; display:inline-block;"></span>STOPPED</span>';
 
-    const botTitle = bot.title || 'bot Panel.py';
+    const botTitle = bot.title || 'Livegram Support Bot';
 
     card.innerHTML = `
         <!-- Header -->
@@ -15933,16 +15839,11 @@ async function lsbLoadMyBots() {
 }
 
 async function deployLiveSmsBot() {
-    const titleInput = document.getElementById('lsbBotTitle');
     const adminIdInput = document.getElementById('lsbAdminId');
     const botTokenInput = document.getElementById('lsbBotToken');
     const deployBtn = document.getElementById('lsbDeployBtn');
 
     if (!adminIdInput || !botTokenInput) return;
-    
-    let title = titleInput ? titleInput.value.trim() : '';
-    if (!title) title = 'bot.py';
-    if (!title.includes('.')) title += '.py';
 
     const adminId = adminIdInput.value.trim();
     const botToken = botTokenInput.value.trim();
@@ -15967,7 +15868,6 @@ async function deployLiveSmsBot() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 userId: userData.id,
-                title,
                 adminId,
                 botToken
             })
@@ -15976,7 +15876,6 @@ async function deployLiveSmsBot() {
 
         if (data.success) {
             window.showToast('🚀 ' + data.message);
-            if (titleInput) titleInput.value = '';
             adminIdInput.value = '';
             botTokenInput.value = '';
             
@@ -16375,27 +16274,25 @@ function closeApiDocs() {
 
 
 // =============================================
-// VIRTUAL CARD PURCHASE MODAL — Beautiful card UI
+// VIRTUAL CARD PURCHASE MODAL — Realistic Debit / Credit Card UI
 // =============================================
 function showVirtualCardModal(itemName, acc, purchaseObj) {
     const existing = document.getElementById('vcardPurchaseModal');
     if (existing) existing.remove();
 
+    acc = acc || {};
     const _grad = {
-        visa: 'linear-gradient(135deg, #1a237e 0%, #1565c0 50%, #0d47a1 100%)',
-        mastercard: 'linear-gradient(135deg, #4a0000 0%, #b71c1c 50%, #880e4f 100%)',
-        amex: 'linear-gradient(135deg, #003300 0%, #1b5e20 50%, #00695c 100%)',
-        discover: 'linear-gradient(135deg, #3e2700 0%, #e65100 50%, #bf360c 100%)',
-        passive: 'linear-gradient(135deg, #1a002e 0%, #6a1b9a 50%, #4a148c 100%)',
+        visa: 'linear-gradient(135deg, #0f1b52 0%, #1d4ed8 55%, #0284c7 100%)',
+        mastercard: 'linear-gradient(135deg, #3b0712 0%, #b91c1c 55%, #ea580c 100%)',
+        amex: 'linear-gradient(135deg, #06302b 0%, #0f766e 55%, #059669 100%)',
+        discover: 'linear-gradient(135deg, #2b1606 0%, #c2410c 55%, #d97706 100%)',
+        passive: 'linear-gradient(135deg, #1e0b36 0%, #6d28d9 55%, #4c1d95 100%)',
     };
     const grad = _grad[acc.cardType] || _grad.visa;
     const cardLabel = (acc.cardType || 'visa').toUpperCase();
 
-    // Format card number with spaces
     const rawNum = (acc.cardNumber || '').replace(/\s/g, '');
     const formattedNum = rawNum.replace(/(.{4})/g, '$1 ').trim() || '•••• •••• •••• ••••';
-
-    // Build address string
     const addressLine = [acc.address, acc.city, acc.zip, acc.country].filter(Boolean).join(', ');
 
     const modal = document.createElement('div');
@@ -16403,77 +16300,66 @@ function showVirtualCardModal(itemName, acc, purchaseObj) {
     modal.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.9);z-index:9999999;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(12px);';
 
     modal.innerHTML = `
-    <div style="background:#0d1117;border-radius:24px;padding:0;max-width:360px;width:100%;border:1px solid rgba(255,255,255,0.1);box-shadow:0 30px 80px rgba(0,0,0,0.8);overflow:hidden;">
-        <!-- Header -->
+    <div style="background:#0d1117;border-radius:24px;padding:0;max-width:365px;width:100%;border:1px solid rgba(255,255,255,0.12);box-shadow:0 30px 80px rgba(0,0,0,0.85);overflow:hidden;max-height:92vh;overflow-y:auto;">
         <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px 12px;border-bottom:1px solid rgba(255,255,255,0.07);">
             <div style="display:flex;align-items:center;gap:10px;">
                 <div style="width:36px;height:36px;background:rgba(34,197,94,0.15);border-radius:50%;display:flex;align-items:center;justify-content:center;">
                     <i class="fas fa-check" style="color:#22c55e;font-size:16px;"></i>
                 </div>
                 <div>
-                    <div style="color:#fff;font-weight:800;font-size:14px;">Purchase Successful!</div>
-                    <div style="color:#6b7280;font-size:11px;">${itemName}</div>
+                    <div style="color:#fff;font-weight:800;font-size:14px;">Virtual Card Ready</div>
+                    <div style="color:#6b7280;font-size:11px;">${_escShopHtml(itemName)}</div>
                 </div>
             </div>
             <button onclick="document.getElementById('vcardPurchaseModal').remove()" style="background:rgba(255,255,255,0.08);border:none;color:#9ca3af;width:30px;height:30px;border-radius:50%;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;">✕</button>
         </div>
 
-        <!-- Card Visual -->
-        <div style="padding:20px 20px 10px;">
-            <div style="border-radius:18px;padding:20px 22px;position:relative;overflow:hidden;min-height:170px;" id="vc-card-visual">
+        <div style="padding:18px 20px 10px;">
+            <div style="border-radius:18px;padding:20px 22px;position:relative;overflow:hidden;min-height:180px;box-shadow:0 14px 35px rgba(0,0,0,0.5);border:1px solid rgba(255,255,255,0.16);" id="vc-card-visual">
                 <div style="position:absolute;inset:0;background:${grad};"></div>
-                <!-- Decorative circles -->
-                <div style="position:absolute;top:-40px;right:-40px;width:140px;height:140px;background:rgba(255,255,255,0.05);border-radius:50%;"></div>
-                <div style="position:absolute;bottom:-50px;left:-20px;width:160px;height:160px;background:rgba(255,255,255,0.04);border-radius:50%;"></div>
+                <div style="position:absolute;top:-45px;right:-45px;width:150px;height:150px;background:rgba(255,255,255,0.07);border-radius:50%;"></div>
+                <div style="position:absolute;bottom:-55px;left:-25px;width:170px;height:170px;background:rgba(255,255,255,0.04);border-radius:50%;"></div>
                 <div style="position:relative;z-index:1;">
-                    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:24px;">
-                        <div>
-                            <div style="width:42px;height:30px;background:linear-gradient(135deg,#ffd700,#ffa500);border-radius:5px;display:flex;align-items:center;justify-content:center;">
-                                <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px;padding:4px;">
-                                    <div style="background:rgba(0,0,0,0.3);border-radius:1px;height:8px;"></div>
-                                    <div style="background:rgba(0,0,0,0.3);border-radius:1px;height:8px;"></div>
-                                    <div style="background:rgba(0,0,0,0.2);border-radius:1px;height:8px;"></div>
-                                    <div style="background:rgba(0,0,0,0.2);border-radius:1px;height:8px;"></div>
-                                </div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:22px;">
+                        <div style="display:flex;align-items:center;gap:10px;">
+                            <div style="width:42px;height:30px;background:linear-gradient(135deg,#fde68a,#d97706);border-radius:6px;display:grid;grid-template-columns:1fr 1fr;gap:2px;padding:4px;box-shadow:inset 0 1px 2px rgba(255,255,255,0.4);">
+                                <div style="background:rgba(0,0,0,0.28);border-radius:2px;"></div>
+                                <div style="background:rgba(0,0,0,0.28);border-radius:2px;"></div>
+                                <div style="background:rgba(0,0,0,0.2);border-radius:2px;"></div>
+                                <div style="background:rgba(0,0,0,0.2);border-radius:2px;"></div>
                             </div>
+                            <i class="fas fa-wifi" style="transform:rotate(90deg);color:rgba(255,255,255,0.65);font-size:14px;"></i>
                         </div>
-                        <div style="color:#fff;font-weight:900;font-size:20px;font-style:italic;opacity:0.9;">${cardLabel}</div>
+                        <div style="color:#fff;font-weight:900;font-size:19px;font-style:italic;letter-spacing:0.5px;opacity:0.95;">${_escShopHtml(cardLabel)}</div>
                     </div>
-                    <div id="vc-display-number" style="font-family:monospace;font-size:17px;color:#fff;letter-spacing:3px;margin-bottom:20px;text-shadow:0 1px 4px rgba(0,0,0,0.5);">${formattedNum}</div>
+                    <div onclick="copyVcRowText('${_escShopHtml(rawNum).replace(/'/g, "\\'")}', this)" title="Tap to copy card number"
+                        style="font-family:monospace;font-size:17px;font-weight:700;color:#fff;letter-spacing:2.5px;margin-bottom:20px;text-shadow:0 1px 4px rgba(0,0,0,0.5);cursor:pointer;display:flex;align-items:center;justify-content:space-between;">
+                        <span>${_escShopHtml(formattedNum)}</span>
+                        <i class="fas fa-copy" style="font-size:12px;opacity:0.65;"></i>
+                    </div>
                     <div style="display:flex;justify-content:space-between;align-items:flex-end;">
                         <div>
-                            <div style="font-size:9px;color:rgba(255,255,255,0.5);text-transform:uppercase;letter-spacing:1px;margin-bottom:2px;">Card Holder</div>
-                            <div style="font-size:13px;font-weight:700;color:#fff;text-transform:uppercase;letter-spacing:1px;">${acc.cardHolder || 'CARD HOLDER'}</div>
+                            <div style="font-size:9px;color:rgba(255,255,255,0.55);text-transform:uppercase;letter-spacing:1px;margin-bottom:2px;">Card Holder</div>
+                            <div style="font-size:13px;font-weight:700;color:#fff;text-transform:uppercase;letter-spacing:1px;">${_escShopHtml(acc.cardHolder || 'CARD HOLDER')}</div>
                         </div>
                         <div style="text-align:right;">
-                            <div style="font-size:9px;color:rgba(255,255,255,0.5);text-transform:uppercase;letter-spacing:1px;margin-bottom:2px;">Expires</div>
-                            <div style="font-family:monospace;font-size:14px;font-weight:700;color:#fff;">${acc.expiry || '••/••'}</div>
+                            <div style="font-size:9px;color:rgba(255,255,255,0.55);text-transform:uppercase;letter-spacing:1px;margin-bottom:2px;">Expires</div>
+                            <div style="font-family:monospace;font-size:14px;font-weight:700;color:#fff;">${_escShopHtml(acc.expiry || '••/••')}</div>
                         </div>
                     </div>
                 </div>
             </div>
         </div>
 
-        <!-- Card Details — copy buttons -->
         <div style="padding:12px 20px 20px;">
-            <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);border-radius:14px;overflow:hidden;">
+            <div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:14px;overflow:hidden;">
                 ${_vcRow('Card Number', formattedNum, rawNum)}
-                ${acc.cvv ? _vcRow('CVV', acc.cvv, acc.cvv) : ''}
+                ${acc.cvv ? _vcCvvRow(acc.cvv) : ''}
                 ${acc.expiry ? _vcRow('Expiry', acc.expiry, acc.expiry) : ''}
                 ${acc.cardHolder ? _vcRow('Card Holder', acc.cardHolder, acc.cardHolder) : ''}
                 ${addressLine ? _vcRow('Billing Address', addressLine, addressLine) : ''}
             </div>
 
-            ${acc.hasLinkedEmail ? `
-            <div style="margin-top:10px;background:rgba(147,51,234,0.1);border:1px solid rgba(147,51,234,0.2);border-radius:12px;padding:10px 14px;display:flex;align-items:center;gap:10px;">
-                <i class="fas fa-envelope" style="color:#a78bfa;font-size:13px;flex-shrink:0;"></i>
-                <div>
-                    <div style="font-size:10px;color:#9ca3af;margin-bottom:1px;">OTP Email</div>
-                    <div style="font-size:12px;color:#c4b5fd;">OTP will be sent to your linked email (backend)</div>
-                </div>
-            </div>` : ''}
-
-            <!-- Close button -->
             <button onclick="document.getElementById('vcardPurchaseModal').remove()"
                 style="width:100%;margin-top:14px;padding:13px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#fff;border:none;border-radius:14px;font-weight:800;font-size:14px;cursor:pointer;letter-spacing:0.5px;">
                 ✅ Done
@@ -16490,17 +16376,38 @@ function copyVcRowText(text, btn) {
         const orig = btn.innerHTML;
         btn.innerHTML = '<i class="fas fa-check" style="color:#22c55e"></i>';
         setTimeout(() => { btn.innerHTML = orig; }, 1500);
+        if (window.showToast) window.showToast('✅ Copied!');
     }).catch(() => {});
 }
 window.copyVcRowText = copyVcRowText;
+
+function _vcCvvRow(cvvVal) {
+    const id = 'vccvv_' + Math.random().toString(36).substr(2, 6);
+    const masked = '•'.repeat(String(cvvVal || '***').length);
+    const safeCopy = String(cvvVal || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+    return `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.05);">
+        <span style="font-size:11px;color:#6b7280;min-width:90px;">CVV</span>
+        <div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end;">
+            <span id="${id}" data-masked="1" data-cvv="${_escShopHtml(cvvVal)}" data-mask="${masked}" style="font-family:monospace;font-size:13px;color:#e5e7eb;">${masked}</span>
+            <button onclick="(function(b){var el=document.getElementById('${id}');if(!el)return;var m=el.getAttribute('data-masked')==='1';el.textContent=m?el.getAttribute('data-cvv'):el.getAttribute('data-mask');el.setAttribute('data-masked',m?'0':'1');b.innerHTML=m?'<i class=\\'fas fa-eye-slash\\' style=\\'font-size:11px\\'></i>':'<i class=\\'fas fa-eye\\' style=\\'font-size:11px\\'></i>';})(this)"
+                style="background:rgba(255,255,255,0.08);border:none;color:#9ca3af;width:26px;height:26px;border-radius:8px;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
+                <i class="fas fa-eye" style="font-size:11px;"></i>
+            </button>
+            <button onclick="copyVcRowText('${safeCopy}', this)"
+                style="background:rgba(255,255,255,0.08);border:none;color:#9ca3af;width:26px;height:26px;border-radius:8px;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
+                <i class="fas fa-copy" style="font-size:11px;"></i>
+            </button>
+        </div>
+    </div>`;
+}
 
 function _vcRow(label, display, copyVal) {
     const id = 'vcr_' + Math.random().toString(36).substr(2, 6);
     const safeCopy = (copyVal || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
     return `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.05);">
-        <span style="font-size:11px;color:#6b7280;min-width:90px;">${label}</span>
+        <span style="font-size:11px;color:#6b7280;min-width:90px;">${_escShopHtml(label)}</span>
         <div style="display:flex;align-items:center;gap:8px;flex:1;justify-content:flex-end;">
-            <span id="${id}" style="font-family:monospace;font-size:13px;color:#e5e7eb;word-break:break-all;text-align:right;">${display}</span>
+            <span id="${id}" style="font-family:monospace;font-size:13px;color:#e5e7eb;word-break:break-all;text-align:right;">${_escShopHtml(display)}</span>
             <button onclick="copyVcRowText('${safeCopy}', this)"
                 style="background:rgba(255,255,255,0.08);border:none;color:#9ca3af;width:26px;height:26px;border-radius:8px;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
                 <i class="fas fa-copy" style="font-size:11px;"></i>
@@ -16511,69 +16418,69 @@ function _vcRow(label, display, copyVal) {
 window.showVirtualCardModal = showVirtualCardModal;
 
 // =============================================
-// PASSIVE CARD PURCHASE MODAL
+// PASSIVE CARD MODAL — Account Email + Password
 // =============================================
 function showPassiveCardModal(itemName, acc, purchaseObj) {
     const existing = document.getElementById('passiveCardModal');
     if (existing) existing.remove();
+
+    acc = acc || {};
 
     const modal = document.createElement('div');
     modal.id = 'passiveCardModal';
     modal.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.9);z-index:9999999;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(12px);';
 
     modal.innerHTML = `
-    <div style="background:#0d1117;border-radius:24px;padding:0;max-width:340px;width:100%;border:1px solid rgba(167,139,250,0.2);box-shadow:0 30px 80px rgba(0,0,0,0.8);overflow:hidden;">
-        <!-- Header -->
+    <div style="background:#0d1117;border-radius:24px;padding:0;max-width:360px;width:100%;border:1px solid rgba(251,146,60,0.3);box-shadow:0 30px 80px rgba(0,0,0,0.85);overflow:hidden;max-height:92vh;overflow-y:auto;">
         <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px 12px;border-bottom:1px solid rgba(255,255,255,0.07);">
             <div style="display:flex;align-items:center;gap:10px;">
-                <div style="width:36px;height:36px;background:rgba(167,139,250,0.15);border-radius:50%;display:flex;align-items:center;justify-content:center;">
-                    <i class="fas fa-sim-card" style="color:#a78bfa;font-size:16px;"></i>
+                <div style="width:36px;height:36px;background:rgba(251,146,60,0.15);border-radius:50%;display:flex;align-items:center;justify-content:center;">
+                    <i class="fas fa-sim-card" style="color:#fb923c;font-size:16px;"></i>
                 </div>
                 <div>
-                    <div style="color:#fff;font-weight:800;font-size:14px;">Passive Card Activated!</div>
-                    <div style="color:#6b7280;font-size:11px;">${itemName}</div>
+                    <div style="color:#fff;font-weight:800;font-size:14px;">Passive Card Credentials</div>
+                    <div style="color:#6b7280;font-size:11px;">${_escShopHtml(itemName)}</div>
                 </div>
             </div>
             <button onclick="document.getElementById('passiveCardModal').remove()" style="background:rgba(255,255,255,0.08);border:none;color:#9ca3af;width:30px;height:30px;border-radius:50%;cursor:pointer;font-size:14px;">✕</button>
         </div>
 
-        <!-- Card Visual -->
-        <div style="padding:20px 20px 10px;">
-            <div style="border-radius:18px;padding:20px 22px;background:linear-gradient(135deg,#1a002e 0%,#6a1b9a 50%,#4a148c 100%);position:relative;overflow:hidden;min-height:130px;">
-                <div style="position:absolute;top:-30px;right:-30px;width:120px;height:120px;background:rgba(255,255,255,0.05);border-radius:50%;"></div>
-                <div style="position:relative;z-index:1;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-                        <div style="display:flex;align-items:center;gap:8px;">
-                            <i class="fas fa-sim-card" style="color:#c4b5fd;font-size:22px;"></i>
-                            <span style="color:rgba(255,255,255,0.6);font-size:11px;text-transform:uppercase;letter-spacing:1px;">Passive Card</span>
-                        </div>
-                        <span style="color:rgba(255,255,255,0.4);font-size:11px;">VIRTUAL</span>
-                    </div>
-                    <div style="font-size:14px;font-weight:700;color:#fff;text-transform:uppercase;letter-spacing:1px;">${acc.passiveLabel || 'PASSIVE CARD'}</div>
-                    <div style="font-size:11px;color:rgba(255,255,255,0.5);margin-top:4px;">OTP routed via backend email</div>
+        <div style="padding:16px 20px 8px;">
+            <div style="border-radius:16px;padding:16px 18px;background:linear-gradient(135deg,#2a0e3d 0%,#7c2d12 100%);border:1px solid rgba(255,255,255,0.14);margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                    <span style="color:#fed7aa;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:1px;">Passive Card Account</span>
+                    <i class="fas fa-shield-alt" style="color:#fdba74;font-size:14px;"></i>
                 </div>
+                <div style="font-size:15px;font-weight:800;color:#fff;letter-spacing:0.4px;">${_escShopHtml(acc.passiveLabel || acc.label || itemName || 'PASSIVE ACCOUNT')}</div>
             </div>
+
+            ${acc.email ? `
+            <div style="background:rgba(0,0,0,0.35);border-radius:12px;padding:11px 14px;margin-bottom:8px;border:1px solid rgba(255,255,255,0.08);">
+                <div style="font-size:9px;color:#fb923c;font-weight:800;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">ACCOUNT EMAIL</div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="pc-cred-email" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;font-family:monospace;">${_escShopHtml(acc.email)}</span>
+                    <button onclick="credCopy('pc-cred-email',this)" style="background:rgba(251,146,60,0.14);border:1px solid rgba(251,146,60,0.3);color:#fb923c;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
+                        <i class="fas fa-copy"></i>
+                    </button>
+                </div>
+            </div>` : ''}
+
+            ${acc.password ? `
+            <div style="background:rgba(0,0,0,0.35);border-radius:12px;padding:11px 14px;margin-bottom:12px;border:1px solid rgba(255,255,255,0.08);">
+                <div style="font-size:9px;color:#fb923c;font-weight:800;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">ACCOUNT PASSWORD</div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="pc-cred-pass" style="color:#fff;font-size:14px;font-weight:600;flex:1;word-break:break-all;font-family:monospace;">${_escShopHtml(acc.password)}</span>
+                    <button onclick="credCopy('pc-cred-pass',this)" style="background:rgba(251,146,60,0.14);border:1px solid rgba(251,146,60,0.3);color:#fb923c;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:12px;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
+                        <i class="fas fa-copy"></i>
+                    </button>
+                </div>
+            </div>` : ''}
         </div>
 
-        <!-- Info -->
-        <div style="padding:10px 20px 20px;">
-            <div style="background:rgba(167,139,250,0.08);border:1px solid rgba(167,139,250,0.15);border-radius:12px;padding:14px;margin-bottom:12px;">
-                <div style="display:flex;align-items:flex-start;gap:10px;">
-                    <i class="fas fa-info-circle" style="color:#a78bfa;margin-top:2px;flex-shrink:0;"></i>
-                    <div style="font-size:12px;color:#c4b5fd;line-height:1.6;">
-                        Your OTP codes will be received via the linked backend email.<br>
-                        Contact support if you need an OTP for a transaction.
-                    </div>
-                </div>
-            </div>
-            ${acc.hasLinkedEmail ? `
-            <div style="background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.15);border-radius:12px;padding:10px 14px;margin-bottom:12px;display:flex;align-items:center;gap:8px;">
-                <i class="fas fa-check-circle" style="color:#22c55e;font-size:13px;"></i>
-                <span style="font-size:12px;color:#86efac;">Backend email linked — OTP routing active</span>
-            </div>` : ''}
+        <div style="padding:0 20px 20px;">
             <button onclick="document.getElementById('passiveCardModal').remove()"
-                style="width:100%;padding:13px;background:linear-gradient(135deg,#7c3aed,#6d28d9);color:#fff;border:none;border-radius:14px;font-weight:800;font-size:14px;cursor:pointer;">
-                ✅ Got It!
+                style="width:100%;padding:12px;background:rgba(255,255,255,0.06);color:#d1d5db;border:1px solid rgba(255,255,255,0.1);border-radius:14px;font-weight:700;font-size:13px;cursor:pointer;">
+                Done
             </button>
         </div>
     </div>`;
@@ -16632,106 +16539,35 @@ window.showPassiveCardModal = showPassiveCardModal;
         const deployBtn = document.getElementById('bhDeployBtn');
         if (deployBtn) { deployBtn.disabled = false; deployBtn.innerHTML = '<i class="fas fa-rocket"></i> Deploy Bot'; }
 
-        // Fetch fresh user data to get latest referral count
-        // Use /api/referrals for accurate count (same source as invite page)
-        try {
-            const referRes = await apiFetch('/api/referrals/' + userData.id);
-            const referData = await referRes.json();
-            if (referData.success && referData.stats) {
-                const freshInvites = referData.stats.invited || 0;
-                userData.invites = freshInvites;
-                userData.referralCount = freshInvites;
-            } else {
-                // Fallback to /api/user/:id
-                const freshRes = await apiFetch('/api/user/' + userData.id);
-                const freshData = await freshRes.json();
-                if (freshData && freshData.userId) {
-                    const fi = freshData.referralCount || freshData.invites ||
-                        (freshData.user && (freshData.user.invites || freshData.user.referralCount)) || 0;
-                    userData.invites = fi;
-                    userData.referralCount = fi;
-                }
-            }
-            // Always update gems from fresh data
-            if (typeof renderBalances === 'function') renderBalances();
-        } catch (e) { /* use cached userData */ }
-
-        // Fetch admin-configured settings
-        let bhReferReq = 2;
-        let bhGemsPerHour = 1;
-        let bhReferPerBot = 2;
+        // Fetch admin-configured Bot Hosting 24h billing settings
+        let bhGemsPerDay = window._bhGemsPerDay !== undefined ? window._bhGemsPerDay : 1;
         let bhMaxBots = 3;
         try {
             const settRes = await apiFetch('/api/public/costs');
             const settData = await settRes.json();
             if (settData && settData.costs) {
-                bhReferReq = settData.costs.bhReferReq !== undefined ? settData.costs.bhReferReq : 2;
-                bhGemsPerHour = settData.costs.bhGemsPerHour !== undefined ? settData.costs.bhGemsPerHour : 1;
-                bhReferPerBot = settData.costs.bhReferPerBot !== undefined ? settData.costs.bhReferPerBot : 2;
+                const rawRate = settData.costs.bhGemsPerDay !== undefined
+                    ? Number(settData.costs.bhGemsPerDay)
+                    : (settData.costs.bhGemsPerHour !== undefined ? Number(settData.costs.bhGemsPerHour) : 1);
+                bhGemsPerDay = isNaN(rawRate) || rawRate < 0 ? 1 : rawRate;
                 bhMaxBots = settData.costs.bhMaxBots !== undefined ? settData.costs.bhMaxBots : 3;
+                window._bhGemsPerDay = bhGemsPerDay;
+                window._bhMaxBots = bhMaxBots;
             }
         } catch (e) { }
 
-        // Update gem balance
+        // Update gem balance & 24h rate UI
         const gems = userData.Gems || userData.balance_Gems || 0;
         setEl('bhGemBalance', gems + ' 💎');
+        setEl('bhCostRateSubtitle', `${bhGemsPerDay} 💎 / 24h`);
+        setEl('bhRateBadge', `${bhGemsPerDay} 💎 / 24h`);
 
-        // Update gems/hr info in cost info text
         const costInfoEl = document.querySelector('#botHostingPage .bh-cost-info');
-        if (costInfoEl) costInfoEl.textContent = `1 💎 Gem per hour. Bot runs on an external server selected in next step.`;
+        if (costInfoEl) costInfoEl.textContent = `${bhGemsPerDay} 💎 Gem per 24 hours. Bot runs on an external server selected in next step.`;
 
-        // Count referrals — check all possible fields
-        const referCount = userData.referralCount ||
-            userData.invites ||
-            (userData.referredUsers ? userData.referredUsers.length : 0) ||
-            0;
-
-        // Show actual count / required — if already met show full green
-        const displayCount = referCount >= bhReferReq ? bhReferReq : referCount;
-        setEl('bhReferCount', displayCount + ' / ' + bhReferReq);
-
-        // Referral progress dots
-        const dot1 = document.getElementById('bhReferProgress1');
-        const dot2 = document.getElementById('bhReferProgress2');
-        if (dot1) dot1.style.background = referCount >= 1 ? '#22c55e' : 'rgba(255,255,255,0.1)';
-        if (dot2) dot2.style.background = referCount >= bhReferReq ? '#22c55e' : 'rgba(255,255,255,0.1)';
-
-        // Update locked message dynamically
-        const lockedMsgEl = document.getElementById('bhLockedMsg');
-        if (lockedMsgEl) lockedMsgEl.innerHTML = `You need to refer <strong style="color:#f59e0b;">${bhReferReq} friends</strong> to unlock Bot Hosting.<br>Share your referral link and get them to join!`;
-
-        // Check if user has deployed bots
-        let hasBots = false;
-        try {
-            const listRes = await apiFetch('/api/bothosting/list?userId=' + userData.id);
-            const listData = await listRes.json();
-            if (listData && listData.bots && listData.bots.length > 0) {
-                hasBots = true;
-            }
-        } catch (e) {}
-
-        if (bhReferReq <= 0 || referCount >= bhReferReq || hasBots) {
-            // Unlocked — enough referrals, no referral requirement, or already has deployed bots
-            showEl('bhLockedSection', false);
-            showEl('bhUnlockedSection', true);
-            await _loadDeployedBots();
-        } else {
-            // Check admin/privileged bypass
-            const isPrivileged = userData.adminVerified === true ||
-                userData.role === 'admin' ||
-                userData.role === 'verified' ||
-                userData.role === 'superadmin' ||
-                userData.role === 'helper_admin';
-
-            if (isPrivileged) {
-                showEl('bhLockedSection', false);
-                showEl('bhUnlockedSection', true);
-                await _loadDeployedBots();
-            } else {
-                showEl('bhLockedSection', true);
-                showEl('bhUnlockedSection', false);
-            }
-        }
+        // Always unlocked (referral lock removed)
+        showEl('bhUnlockedSection', true);
+        await _loadDeployedBots();
     };
 
     // ── File select / upload trigger ─────────────────────────────────────────
@@ -16919,9 +16755,10 @@ window.showPassiveCardModal = showPassiveCardModal;
         }
         if (!userData || !userData.id) return;
 
+        const rate = window._bhGemsPerDay !== undefined ? Number(window._bhGemsPerDay) : 1;
         const gems = userData.Gems || userData.balance_Gems || 0;
-        if (gems < 1) {
-            showToast('You need at least 1 💎 Gem to deploy. Earn Gems by completing tasks!');
+        if (rate > 0 && gems < rate) {
+            showToast(`Need at least ${rate} 💎 for 24h hosting. Earn Gems by completing tasks!`);
             return;
         }
 
@@ -17188,7 +17025,7 @@ window.showPassiveCardModal = showPassiveCardModal;
             ${(!isRunning && bot.stoppedReason === 'out_of_gems') ? `
             <div style="background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.3); border-radius:10px; padding:10px 12px; margin-bottom:12px; font-size:11px; font-weight:700; color:#f59e0b; display:flex; align-items:center; gap:8px;">
                 <i class="fas fa-exclamation-triangle" style="font-size:14px;"></i>
-                <span>Auto-stopped due to low Gems (1 💎/hr). Buy Gems and click ▶ Start to resume.</span>
+                <span>Auto-stopped due to low Gems (${window._bhGemsPerDay !== undefined ? window._bhGemsPerDay : 1} 💎 / 24h). Buy Gems and click ▶ Start to resume.</span>
             </div>` : ''}
 
             <!-- Hostinger Action Buttons Bar (1 Primary Pill + 4 Square Action Icons) -->
@@ -17288,7 +17125,8 @@ window.showPassiveCardModal = showPassiveCardModal;
             });
             const data = await res.json();
             if (data.success) {
-                showToast('▶ Bot started! 1 💎/hr');
+                const bhRate = window._bhGemsPerDay !== undefined ? window._bhGemsPerDay : 1;
+                showToast(data.message || `▶ Bot started! (${bhRate} 💎 / 24h)`);
                 await _loadDeployedBots();
             } else {
                 showToast(data.message || 'Failed to start bot');
@@ -18682,26 +18520,21 @@ async function runNumberOsintCheck() {
 
         if (formatsEl) {
             const fmt = data.formats || {};
-            const rows = [
-                { label: 'E.164', value: fmt.e164 },
-                { label: 'International', value: fmt.international },
-                { label: 'National', value: fmt.national },
-                { label: 'Tel URI', value: fmt.uri }
-            ].filter(r => r.value);
-
+            const phoneDisplay = fmt.international || fmt.e164 || fmt.national || data.input;
             formatsEl.innerHTML = '';
-            rows.forEach(row => {
+
+            if (phoneDisplay) {
                 const item = document.createElement('div');
-                item.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; background:rgba(0,0,0,0.28); border:1px solid rgba(255,255,255,0.06); border-radius:10px; padding:8px 12px;';
+                item.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; background:rgba(0,0,0,0.28); border:1px solid rgba(255,255,255,0.06); border-radius:10px; padding:10px 12px;';
 
                 const left = document.createElement('div');
                 left.style.minWidth = '0';
                 const lbl = document.createElement('div');
                 lbl.style.cssText = 'font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase;';
-                lbl.textContent = row.label;
+                lbl.textContent = 'Phone Number';
                 const val = document.createElement('div');
-                val.style.cssText = 'font-size:12px; font-weight:700; color:#f8fafc; font-family:monospace; word-break:break-all; margin-top:2px;';
-                val.textContent = row.value;
+                val.style.cssText = 'font-size:13px; font-weight:800; color:#f8fafc; font-family:monospace; word-break:break-all; margin-top:2px;';
+                val.textContent = phoneDisplay;
                 left.appendChild(lbl);
                 left.appendChild(val);
 
@@ -18709,12 +18542,12 @@ async function runNumberOsintCheck() {
                 copyBtn.type = 'button';
                 copyBtn.style.cssText = 'background:rgba(16,185,129,0.16); border:1px solid rgba(16,185,129,0.35); color:#34d399; border-radius:8px; padding:6px 10px; font-size:11px; font-weight:800; cursor:pointer; flex-shrink:0;';
                 copyBtn.innerHTML = '<i class="fas fa-copy"></i>';
-                copyBtn.onclick = () => copyOsintField(row.value, row.label);
+                copyBtn.onclick = () => copyOsintField(phoneDisplay, 'Phone Number');
 
                 item.appendChild(left);
                 item.appendChild(copyBtn);
                 formatsEl.appendChild(item);
-            });
+            }
         }
 
         resultBox.style.display = 'block';
@@ -18730,3 +18563,268 @@ async function runNumberOsintCheck() {
 window.runNumberOsintCheck = runNumberOsintCheck;
 window.clearNumberOsint = clearNumberOsint;
 window.copyOsintField = copyOsintField;
+
+// ===================== BOMBER UI SIMULATION CONTROLLER =====================
+const _bomberState = {
+    type: 'number',
+    running: false,
+    dispatchTimer: null,
+    countdownTimer: null,
+    sent: 0,
+    totalCost: 0,
+    maxSms: 25,
+    totalSeconds: 60,
+    remainingSeconds: 60,
+    target: ''
+};
+
+function _formatBomberClock(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+}
+
+function _formatBomberCostAmount(total) {
+    const cur = String(window._bomberCurrency || 'gems').toLowerCase();
+    const rounded = Math.round(total * 100) / 100;
+    if (cur === 'free' || Number(window._bomberCost || 0) <= 0) return 'Free';
+    if (cur === 'usd') return `$${rounded.toFixed(2)}`;
+    if (cur === 'token' || cur === 'tokens') return `${rounded} TC`;
+    return `${rounded} 💎`;
+}
+
+function _appendBomberLog(text, color = '#cbd5e1') {
+    const box = document.getElementById('bomberLogBox');
+    if (!box) return;
+    if (box.dataset.hasPlaceholder !== 'false' && box.children.length === 1 && box.firstElementChild?.textContent?.startsWith('[READY]')) {
+        box.innerHTML = '';
+        box.dataset.hasPlaceholder = 'false';
+    }
+    const line = document.createElement('div');
+    line.style.cssText = `color:${color}; padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.04); word-break:break-word;`;
+    const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    line.textContent = `[${now}] ${text}`;
+    box.appendChild(line);
+    while (box.children.length > 150) {
+        box.removeChild(box.firstChild);
+    }
+    box.scrollTop = box.scrollHeight;
+}
+
+function _updateBomberHud(statusLabel, statusColor) {
+    const sentEl = document.getElementById('bomberStatSent');
+    const timerEl = document.getElementById('bomberStatTimer');
+    const gemsEl = document.getElementById('bomberStatGems');
+    const statusEl = document.getElementById('bomberStatStatus');
+    const countBadge = document.getElementById('bomberLogCountBadge');
+    const bar = document.getElementById('bomberProgressBar');
+
+    if (sentEl) sentEl.textContent = String(_bomberState.sent);
+    if (timerEl) timerEl.textContent = _formatBomberClock(_bomberState.remainingSeconds);
+    if (gemsEl) gemsEl.textContent = _formatBomberCostAmount(_bomberState.totalCost);
+    if (countBadge) countBadge.textContent = `${_bomberState.sent} Sent`;
+    if (statusEl && statusLabel) {
+        statusEl.textContent = statusLabel;
+        if (statusColor) statusEl.style.color = statusColor;
+    }
+    if (bar) {
+        const byTime = _bomberState.totalSeconds > 0
+            ? ((_bomberState.totalSeconds - _bomberState.remainingSeconds) / _bomberState.totalSeconds) * 100
+            : 0;
+        const byCount = _bomberState.maxSms > 0
+            ? (_bomberState.sent / _bomberState.maxSms) * 100
+            : 0;
+        const pct = Math.min(100, Math.max(0, Math.max(byTime, byCount)));
+        bar.style.width = `${pct.toFixed(1)}%`;
+    }
+}
+
+function _setBomberButtonState(running) {
+    const btn = document.getElementById('bomberStartBtn');
+    if (!btn) return;
+    if (running) {
+        btn.style.background = 'linear-gradient(135deg,#dc2626,#991b1b)';
+        btn.style.boxShadow = '0 8px 24px rgba(220,38,38,0.5)';
+        btn.innerHTML = '<i class="fas fa-stop-circle"></i><span>STOP BOMBER</span>';
+    } else {
+        btn.style.background = 'linear-gradient(135deg,#ef4444,#f97316)';
+        btn.style.boxShadow = '0 8px 22px rgba(239,68,68,0.38)';
+        btn.innerHTML = '<i class="fas fa-play"></i><span>START BOMBER</span>';
+    }
+}
+
+function selectBomberType(type) {
+    if (type !== 'number') {
+        const labels = { whatsapp: 'WhatsApp', telegram: 'Telegram', call: 'Call / Email' };
+        const label = labels[type] || 'This';
+        if (typeof showToast === 'function') {
+            showToast(`${label} Bomber is Coming Soon!`);
+        }
+        return;
+    }
+    _bomberState.type = 'number';
+    const pill = document.getElementById('bomberActiveTypePill');
+    if (pill) pill.textContent = 'NUMBER (SMS)';
+}
+
+function syncBomberDurationUi() {
+    const input = document.getElementById('bomberDurationInput');
+    if (!input) return;
+    let mins = parseInt(input.value, 10);
+    if (isNaN(mins) || mins < 1) mins = 1;
+    if (mins > 60) mins = 60;
+    document.querySelectorAll('.bomber-dur-chip').forEach(chip => {
+        const cMins = parseInt(chip.getAttribute('data-mins'), 10);
+        if (cMins === mins) {
+            chip.style.background = 'rgba(249,115,22,0.22)';
+            chip.style.borderColor = '#f97316';
+            chip.style.color = '#fed7aa';
+        } else {
+            chip.style.background = 'rgba(255,255,255,0.05)';
+            chip.style.borderColor = 'rgba(255,255,255,0.1)';
+            chip.style.color = '#cbd5e1';
+        }
+    });
+    if (!_bomberState.running) {
+        _bomberState.totalSeconds = mins * 60;
+        _bomberState.remainingSeconds = mins * 60;
+        _updateBomberHud();
+    }
+}
+
+function setBomberDuration(mins) {
+    const input = document.getElementById('bomberDurationInput');
+    if (input) input.value = String(mins);
+    syncBomberDurationUi();
+}
+
+function clearBomberPhone() {
+    const input = document.getElementById('bomberPhoneInput');
+    if (input) {
+        input.value = '';
+        input.focus();
+    }
+}
+
+function clearBomberLogs() {
+    const box = document.getElementById('bomberLogBox');
+    if (!box) return;
+    box.dataset.hasPlaceholder = 'true';
+    box.innerHTML = '<div style="color:#64748b;">[READY] Select Number type, enter phone number, customize minutes &amp; press START BOMBER.</div>';
+    if (!_bomberState.running) {
+        _bomberState.sent = 0;
+        _bomberState.totalCost = 0;
+        const bar = document.getElementById('bomberProgressBar');
+        if (bar) bar.style.width = '0%';
+        _updateBomberHud('IDLE', '#94a3b8');
+    }
+}
+
+function stopBomberSession(reason = 'Stopped by user') {
+    if (_bomberState.dispatchTimer) {
+        clearInterval(_bomberState.dispatchTimer);
+        _bomberState.dispatchTimer = null;
+    }
+    if (_bomberState.countdownTimer) {
+        clearInterval(_bomberState.countdownTimer);
+        _bomberState.countdownTimer = null;
+    }
+    const wasRunning = _bomberState.running;
+    _bomberState.running = false;
+    _setBomberButtonState(false);
+
+    if (wasRunning) {
+        const finished = reason.includes('Completed') || reason.includes('Max') || reason.includes('Time');
+        _updateBomberHud(finished ? 'DONE' : 'STOPPED', finished ? '#4ade80' : '#f87171');
+        _appendBomberLog(`[${finished ? 'DONE' : 'STOP'}] ${reason}. Total Sent: ${_bomberState.sent} | Rate Cost: ${_formatBomberCostAmount(_bomberState.totalCost)}`, finished ? '#4ade80' : '#f87171');
+        if (typeof showToast === 'function') {
+            showToast(`${reason} (${_bomberState.sent} SMS)`);
+        }
+    }
+}
+
+function toggleBomberRun() {
+    if (_bomberState.running) {
+        stopBomberSession('Stopped by user');
+        return;
+    }
+
+    const phoneInput = document.getElementById('bomberPhoneInput');
+    const durInput = document.getElementById('bomberDurationInput');
+    const speedSel = document.getElementById('bomberSpeedSelect');
+    const maxInput = document.getElementById('bomberMaxSmsInput');
+
+    const rawPhone = (phoneInput?.value || '').trim();
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 16) {
+        if (typeof showToast === 'function') showToast('Please enter a valid target phone number.');
+        if (phoneInput) phoneInput.focus();
+        return;
+    }
+
+    let mins = parseInt(durInput?.value || '1', 10);
+    if (isNaN(mins) || mins < 1) mins = 1;
+    if (mins > 60) mins = 60;
+    if (durInput) durInput.value = String(mins);
+
+    let maxSms = parseInt(maxInput?.value || '25', 10);
+    if (isNaN(maxSms) || maxSms < 1) maxSms = 1;
+    if (maxSms > 200) maxSms = 200;
+    if (maxInput) maxInput.value = String(maxSms);
+
+    const intervalMs = Math.max(400, parseInt(speedSel?.value || '1400', 10) || 1400);
+    const unitCost = window._bomberCurrency === 'free' ? 0 : Math.max(0, Number(window._bomberCost !== undefined ? window._bomberCost : 1));
+
+    _bomberState.running = true;
+    _bomberState.sent = 0;
+    _bomberState.totalCost = 0;
+    _bomberState.maxSms = maxSms;
+    _bomberState.totalSeconds = mins * 60;
+    _bomberState.remainingSeconds = mins * 60;
+    _bomberState.target = rawPhone;
+
+    _setBomberButtonState(true);
+    _updateBomberHud('RUNNING', '#fb923c');
+    _appendBomberLog(`[START] SMS Bomber (UI Preview) -> ${rawPhone} | ${mins} min | Max ${maxSms} SMS`, '#fb923c');
+
+    const sendTick = () => {
+        if (!_bomberState.running) return;
+        if (_bomberState.sent >= _bomberState.maxSms) {
+            stopBomberSession('Max SMS target reached');
+            return;
+        }
+        _bomberState.sent += 1;
+        _bomberState.totalCost = Math.round((_bomberState.totalCost + unitCost) * 100) / 100;
+        const seq = String(_bomberState.sent).padStart(2, '0');
+        const costLabel = unitCost > 0 ? _formatBomberCostAmount(unitCost) : 'Free';
+        _appendBomberLog(`#${seq} [SMS] Dispatched -> ${_bomberState.target} (${costLabel}) • SIM OK`, '#4ade80');
+        _updateBomberHud('RUNNING', '#fb923c');
+
+        if (_bomberState.sent >= _bomberState.maxSms) {
+            stopBomberSession('Max SMS target reached');
+        }
+    };
+
+    // Send first simulated log immediately for instant feedback
+    sendTick();
+    if (!_bomberState.running) return;
+
+    _bomberState.dispatchTimer = setInterval(sendTick, intervalMs);
+    _bomberState.countdownTimer = setInterval(() => {
+        if (!_bomberState.running) return;
+        _bomberState.remainingSeconds = Math.max(0, _bomberState.remainingSeconds - 1);
+        _updateBomberHud('RUNNING', '#fb923c');
+        if (_bomberState.remainingSeconds <= 0) {
+            stopBomberSession('Completed duration timer');
+        }
+    }, 1000);
+}
+
+window.selectBomberType = selectBomberType;
+window.setBomberDuration = setBomberDuration;
+window.syncBomberDurationUi = syncBomberDurationUi;
+window.clearBomberPhone = clearBomberPhone;
+window.clearBomberLogs = clearBomberLogs;
+window.toggleBomberRun = toggleBomberRun;
+window.stopBomberSession = stopBomberSession;

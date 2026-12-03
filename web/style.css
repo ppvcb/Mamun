@@ -440,12 +440,12 @@ body {
 /* Pages outside main-scroll - screen fit full width */
 .page:not(.main-scroll .page) {
     position: fixed;
-    top: 62px;
+    top: calc(76px + env(safe-area-inset-top, 0px));
     left: 0;
     transform: none;
     bottom: 0;
-    height: calc(100dvh - 62px);
-    max-height: calc(100dvh - 62px);
+    height: calc(100dvh - 76px - env(safe-area-inset-top, 0px));
+    max-height: calc(100dvh - 76px - env(safe-area-inset-top, 0px));
     overflow-y: auto;
     overflow-x: hidden;
     z-index: 100;

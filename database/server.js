@@ -69,7 +69,31 @@ function getLocalIP() {
 }
 
 function getAdminId() {
-    return db.data?.apiKeys?.adminId || db.data?.settings?.adminId || db.data?.adminSettings?.adminId || process.env.ADMIN_ID || (config && config.ADMIN_ID) || null;
+    const dbAdmin = db.data?.apiKeys?.adminId !== undefined ? String(db.data.apiKeys.adminId).trim() : '';
+    if (dbAdmin && dbAdmin !== '0') return dbAdmin;
+    const settingsAdmin = db.data?.settings?.adminId || db.data?.adminSettings?.adminId || '';
+    if (settingsAdmin && String(settingsAdmin).trim() !== '0') return String(settingsAdmin).trim();
+    return String(process.env.ADMIN_ID || (config && config.ADMIN_ID) || '').trim() || null;
+}
+
+function syncUserAdminRole(user) {
+    if (!user || user.id === undefined || user.id === null) return false;
+    const uid = String(user.id).trim();
+    const currentAdminId = String(getAdminId() || '').trim();
+    let changed = false;
+
+    if (currentAdminId && uid === currentAdminId) {
+        if (user.role !== 'admin') { user.role = 'admin'; changed = true; }
+        if (!user.adminVerified) { user.adminVerified = true; changed = true; }
+        if (!user.verified) { user.verified = true; changed = true; }
+    } else if (user.role === 'admin' || user.role === 'superadmin') {
+        user.role = 'user';
+        user.adminVerified = false;
+        user.verifiedByAdmin = false;
+        if (user.helperAdminEnabled !== undefined) user.helperAdminEnabled = false;
+        changed = true;
+    }
+    return changed;
 }
 
 let bot = null;
@@ -77,18 +101,22 @@ let backupBot = null;
 let totalCallbacks = 0;
 
 function getBackupBot() {
-    // First try to get token from environment/config
-    let token = config.BACKUP_BOT_TOKEN;
+    const apiKeys = db.data?.apiKeys || {};
+    if (apiKeys._backupBotTokenCleared === true) {
+        return null;
+    }
+    const dbToken = apiKeys.backupBotToken ? String(apiKeys.backupBotToken).trim() : '';
+    const token = dbToken || process.env.BACKUP_BOT_TOKEN || (config && config.BACKUP_BOT_TOKEN) || '';
 
-    // If not in environment, try to get from database
-    if (!token && db.data.apiKeys && db.data.apiKeys.backupBotToken) {
-        token = db.data.apiKeys.backupBotToken;
+    if (backupBot && backupBot._configuredToken && token && backupBot._configuredToken !== token) {
+        backupBot = null;
     }
 
-    if (!backupBot && token) {
+    if (!backupBot && token && token !== 'YOUR_TELEGRAM_BOT_TOKEN_HERE') {
         try {
             const TelegramBot = require('node-telegram-bot-api');
             backupBot = new TelegramBot(token, { polling: false });
+            backupBot._configuredToken = token;
             console.log('✅ Backup Bot initialized successfully');
         } catch (e) {
             console.error('❌ Failed to initialize Backup Bot:', e.message);
@@ -98,7 +126,7 @@ function getBackupBot() {
 }
 
 function setBackupBot(instance) {
-    backupBot = instance;
+    backupBot = instance || null;
 }
 
 function normalizeChatIdentifier(identifier) {
@@ -133,7 +161,8 @@ async function sendTelegramNotification(userId, message, options = { parse_mode:
     try {
         let activeBot = (bot && !bot._authFailed) ? bot : null;
         if (!activeBot) {
-            const botToken = process.env.TELEGRAM_BOT_TOKEN || (db.data.apiKeys && db.data.apiKeys.botToken) || (config && config.TELEGRAM_BOT_TOKEN);
+            const apiKeys = db.data?.apiKeys || {};
+            const botToken = (apiKeys._botTokenCleared === true) ? '' : (apiKeys.botToken || process.env.TELEGRAM_BOT_TOKEN || (config && config.TELEGRAM_BOT_TOKEN));
             if (botToken) {
                 const TelegramBot = require('node-telegram-bot-api');
                 activeBot = new TelegramBot(botToken, { polling: false });
@@ -416,6 +445,78 @@ app.post('/api/admin/login', (req, res) => {
     }
 });
 
+function verifyTelegramWebAppInitData(rawInitData) {
+    if (!rawInitData || typeof rawInitData !== 'string') return null;
+    try {
+        const params = new URLSearchParams(rawInitData);
+        const hash = params.get('hash');
+        if (!hash) return null;
+
+        const authDate = Number(params.get('auth_date') || 0);
+        if (!authDate || Math.abs(Date.now() / 1000 - authDate) > 24 * 60 * 60) {
+            return null;
+        }
+
+        const pairs = [];
+        for (const [k, v] of params.entries()) {
+            if (k !== 'hash') pairs.push([k, v]);
+        }
+        pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+        const dataCheckString = pairs.map(([k, v]) => `${k}=${v}`).join('\n');
+
+        const apiKeys = db.data?.apiKeys || {};
+        const candidateTokens = [
+            apiKeys.botToken,
+            apiKeys.backupBotToken,
+            process.env.TELEGRAM_BOT_TOKEN,
+            process.env.BACKUP_BOT_TOKEN,
+            config && config.TELEGRAM_BOT_TOKEN,
+            config && config.BACKUP_BOT_TOKEN
+        ].map(t => String(t || '').replace(/^["']|["']$/g, '').trim())
+         .filter(t => t && t !== 'YOUR_TELEGRAM_BOT_TOKEN_HERE' && t !== 'undefined' && t !== 'null');
+
+        for (const botToken of [...new Set(candidateTokens)]) {
+            const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+            const computedHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+            const a = Buffer.from(computedHash, 'utf8');
+            const b = Buffer.from(hash, 'utf8');
+            if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+                const userRaw = params.get('user');
+                const tgUser = userRaw ? JSON.parse(userRaw) : null;
+                return tgUser && tgUser.id ? tgUser : null;
+            }
+        }
+    } catch (e) {
+        return null;
+    }
+    return null;
+}
+
+// API: Telegram Mini App Admin Auto-Auth (cryptographically verified via bot HMAC)
+app.post('/api/admin/telegram-auth', (req, res) => {
+    const initData = req.body && req.body.initData ? String(req.body.initData) : '';
+    const tgUser = verifyTelegramWebAppInitData(initData);
+    if (!tgUser || !tgUser.id) {
+        return res.json({ success: false, message: 'Invalid Telegram session' });
+    }
+    const uid = String(tgUser.id).trim();
+    const primaryAdmin = String(getAdminId() || '').trim();
+    const isPrimary = primaryAdmin && uid === primaryAdmin;
+    const isHelperList = Array.isArray(db.data?.helperAdmins) && db.data.helperAdmins.some(h => String(h.userId || h).trim() === uid);
+    const dbUser = db.data?.users?.[uid];
+    const isHelperUser = !!(dbUser && dbUser.role === 'helper_admin' && dbUser.helperAdminEnabled !== false);
+
+    if (!isPrimary && !isHelperList && !isHelperUser) {
+        return res.json({ success: false, message: 'Telegram user is not an authorized admin' });
+    }
+    return res.json({
+        success: true,
+        token: issueAdminToken(),
+        adminId: uid,
+        firstName: tgUser.first_name || 'Admin'
+    });
+});
+
 // ---------------- DB AUTO BACKUP SCHEDULER ----------------
 
 function _ensureAdminSettings() {
@@ -521,7 +622,7 @@ async function _runBackup(reason = 'auto') {
     // Unified Telegram Backup via Backup Bot (fallback to main bot if not set/configured)
     // NOTE: Send to Telegram BEFORE trimming old backups to ensure the file still exists
     const bBot = getBackupBot() || bot;
-    const backupTarget = config.BACKUP_CHAT_ID || config.ADMIN_ID || process.env.ADMIN_ID;
+    const backupTarget = db.data?.adminSettings?.dbBackupChatId || getAdminId() || config.BACKUP_CHAT_ID;
     if (bBot && backupTarget) {
         try {
             // Read file into buffer first so trim can't affect it
@@ -1031,7 +1132,10 @@ app.get('/api/admin/config', (req, res) => {
 
 app.post('/api/admin/toggle-maintenance', (req, res) => {
     const { userId } = req.body;
-    if (String(userId) !== String(process.env.ADMIN_ID)) return res.json({ success: false, message: 'Unauthorized' });
+    const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+    if (!verifyAdminToken(auth) && String(userId) !== String(getAdminId())) {
+        return res.json({ success: false, message: 'Unauthorized' });
+    }
 
     if (!db.data.meta) db.data.meta = {};
     db.data.meta.maintenance = !db.data.meta.maintenance;
@@ -1041,7 +1145,10 @@ app.post('/api/admin/toggle-maintenance', (req, res) => {
 
 app.post('/api/admin/update-config', (req, res) => {
     const { userId, dailyBonus, welcomeCredits, countryAdRewards, virtualNumberMode } = req.body;
-    if (String(userId) !== String(process.env.ADMIN_ID)) return res.json({ success: false, message: 'Unauthorized' });
+    const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+    if (!verifyAdminToken(auth) && String(userId) !== String(getAdminId())) {
+        return res.json({ success: false, message: 'Unauthorized' });
+    }
 
     if (dailyBonus !== undefined) db.data.settings.dailyBonus = parseInt(dailyBonus);
     if (welcomeCredits !== undefined) db.data.settings.welcomeCredits = parseInt(welcomeCredits);
@@ -1055,7 +1162,10 @@ app.post('/api/admin/update-config', (req, res) => {
 
 app.get('/api/admin/all-messages', (req, res) => {
     const { userId } = req.query;
-    if (String(userId) !== String(process.env.ADMIN_ID)) return res.json({ success: false, message: 'Unauthorized' });
+    const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+    if (!verifyAdminToken(auth) && String(userId) !== String(getAdminId())) {
+        return res.json({ success: false, message: 'Unauthorized' });
+    }
 
     const messages = {};
     for (const uId in db.data.users) {
@@ -1130,7 +1240,7 @@ async function deleteHelperAdminMessages(userId) {
 }
 
 // API: Update User Data (Admin)
-app.post('/api/admin/users/:userId', async (req, res) => {
+app.post('/api/admin/users/:userId', requireAdminSession, async (req, res) => {
     try {
         const { userId } = req.params;
         const { balance, tokens, referralCount, verified, Gems, usd, adminVerified, apiStatus, role } = req.body;
@@ -1182,6 +1292,9 @@ app.get('/api/user/:userId', async (req, res, next) => {
     const user = await db.getUser(userId);
     if (!user) {
         return res.json({ success: false, message: 'User not found' });
+    }
+    if (syncUserAdminRole(user)) {
+        await db.updateUser(user, null, true);
     }
 
     // ── IP TRACKING ─────────────────────────────────────────────────
@@ -1381,6 +1494,9 @@ app.get('/api/user/sync/:userId', async (req, res) => {
     const userId = req.params.userId;
     const user = await db.getUser(userId);
     if (!user) return res.json({ success: false, message: 'User not found' });
+    if (syncUserAdminRole(user)) {
+        await db.updateUser(user, null, true);
+    }
 
     const tokenBalance = db.getTokenBalance(user);
     // Always use the max of both gem fields for correct balance
@@ -1430,12 +1546,8 @@ app.post('/api/register', async (req, res) => {
     if (photo_url) user.photo_url = photo_url;
     user.lastActive = Date.now();
 
-    // Auto-set adminVerified for the main admin user
-    const adminId = getAdminId();
-    if (adminId && String(userId) === String(adminId)) {
-        user.adminVerified = true;
-        if (!user.role || user.role === 'user') user.role = 'admin';
-    }
+    // Auto-sync admin role with current active Admin ID
+    syncUserAdminRole(user);
 
     // Sync all balance fields on every login
     const currentBalance = db.getTokenBalance(user);
@@ -1711,6 +1823,8 @@ app.get('/api/user/:userId/purchases', async (req, res) => {
                 email: p.email || '',
                 password: p.password || '',
                 twoFA: p.twofa || p.twoFA || '',
+                licenseKey: p.licenseKey || (p.accountType === 'license' ? (p.email || '') : ''),
+                info: p.info || '',
                 accountType: p.accountType || 'other',
                 cardHolder: p.cardHolder || '',
                 cardNumber: p.cardNumber || '',
@@ -1724,9 +1838,7 @@ app.get('/api/user/:userId/purchases', async (req, res) => {
                 passiveLabel: p.passiveLabel || p.label || '',
                 recoveryEmail: p.recoveryEmail || '',
                 proxyProtocol: p.proxyProtocol || '',
-                linkedEmail: p.linkedEmail || '',
-                emailVerification: p.emailVerification || null,
-                hasLinkedEmail: !!(p.linkedEmail || (p.email && p.accountType === 'passivecard'))
+                linkedEmail: p.linkedEmail || ''
             },
             boughtAt: p.purchasedAt || Date.now()
         }))
@@ -4284,7 +4396,7 @@ app.get('/api/mail/inbox', async (req, res) => {
 });
 
 // API: Admin - Get All Users (sorted by USD balance descending — highest depositors on top)
-app.get('/api/admin/users', (req, res) => {
+app.get('/api/admin/users', requireAdminSession, (req, res) => {
     try {
         const users = getUsersObj();
         const list = Object.entries(users).map(([id, u]) => ({
@@ -4319,7 +4431,7 @@ app.get('/api/admin/users', (req, res) => {
 });
 
 // API: Admin - Update User Tokens
-app.post('/api/admin/users/:userId/tokens', (req, res) => {
+app.post('/api/admin/users/:userId/tokens', requireAdminSession, (req, res) => {
     const { userId } = req.params;
     const { tokens, action } = req.body;
     const users = getUsersObj();
@@ -4338,7 +4450,7 @@ app.post('/api/admin/users/:userId/tokens', (req, res) => {
 });
 
 // API: Admin - Ban/Unban User (with real-time sync)
-app.post('/api/admin/users/:userId/ban', (req, res) => {
+app.post('/api/admin/users/:userId/ban', requireAdminSession, (req, res) => {
     const { userId } = req.params;
     const { ban } = req.body;
     const users = getUsersObj();
@@ -4370,7 +4482,7 @@ app.post('/api/admin/users/:userId/ban', (req, res) => {
 });
 
 // API: Admin — Get User IP History
-app.get('/api/admin/users/:userId/ips', (req, res) => {
+app.get('/api/admin/users/:userId/ips', requireAdminSession, (req, res) => {
     try {
         const { userId } = req.params;
         const users = getUsersObj();
@@ -4388,7 +4500,7 @@ app.get('/api/admin/users/:userId/ips', (req, res) => {
 });
 
 // API: Admin — Ban / Unban an IP address
-app.post('/api/admin/ip-ban', (req, res) => {
+app.post('/api/admin/ip-ban', requireAdminSession, (req, res) => {
     try {
         const { ip, action } = req.body; // action: 'ban' | 'unban'
         if (!ip) return res.json({ success: false, message: 'IP is required' });
@@ -4412,12 +4524,12 @@ app.post('/api/admin/ip-ban', (req, res) => {
 });
 
 // API: Admin — List all banned IPs
-app.get('/api/admin/ip-bans', (req, res) => {
+app.get('/api/admin/ip-bans', requireAdminSession, (req, res) => {
     res.json({ success: true, bannedIps: db.data.bannedIps || [] });
 });
 
 // API: Admin - Delete User
-app.delete('/api/admin/users/:userId', async (req, res) => {
+app.delete('/api/admin/users/:userId', requireAdminSession, async (req, res) => {
     const { userId } = req.params;
     const users = getUsersObj();
 
@@ -4481,12 +4593,15 @@ app.delete('/api/admin/users/:userId', async (req, res) => {
             delete db.data.supportMessages[String(userId)];
         }
 
-        // ── 7. Remove API key from apiKeys list ───────────────────────────
-        if (db.data.apiKeys) {
+        // ── 7. Remove per-user API key if stored in userApiKeys list ─────
+        if (Array.isArray(db.data.apiKeys)) {
             db.data.apiKeys = db.data.apiKeys.filter(k => String(k.userId) !== String(userId));
         }
+        if (Array.isArray(db.data.userApiKeys)) {
+            db.data.userApiKeys = db.data.userApiKeys.filter(k => String(k.userId) !== String(userId));
+        }
 
-        db.save(true);
+        await db.save(true);
 
         // ── 8. Finally delete the user ────────────────────────────────────
         delete users[userId];
@@ -4533,7 +4648,8 @@ app.post('/api/admin/helper-admins/add', async (req, res) => {
         const { adminUserId, targetUserId } = req.body;
 
         // Only main admin can add helpers
-        if (String(adminUserId) !== String(process.env.ADMIN_ID)) {
+        const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+        if (!verifyAdminToken(auth) && String(adminUserId) !== String(getAdminId())) {
             return res.json({ success: false, message: 'Only main admin can add helper admins' });
         }
 
@@ -4578,7 +4694,8 @@ app.post('/api/admin/helper-admins/:userId/toggle', async (req, res) => {
         const { adminUserId, enabled } = req.body;
 
         // Only main admin can toggle helpers
-        if (String(adminUserId) !== String(process.env.ADMIN_ID)) {
+        const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+        if (!verifyAdminToken(auth) && String(adminUserId) !== String(getAdminId())) {
             return res.json({ success: false, message: 'Only main admin can manage helper admins' });
         }
 
@@ -4619,7 +4736,8 @@ app.delete('/api/admin/helper-admins/:userId', async (req, res) => {
         const { adminUserId, deleteMessages } = req.body;
 
         // Only main admin can remove helpers
-        if (String(adminUserId) !== String(process.env.ADMIN_ID)) {
+        const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+        if (!verifyAdminToken(auth) && String(adminUserId) !== String(getAdminId())) {
             return res.json({ success: false, message: 'Only main admin can remove helper admins' });
         }
 
@@ -5857,7 +5975,7 @@ app.post('/api/vcards/purchase', async (req, res) => {
         db.save(true);
 
         // Notify admin
-        const adminId = config.ADMIN_ID || process.env.ADMIN_ID;
+        const adminId = getAdminId();
         if (bot && adminId) {
             bot.sendMessage(adminId, `💳 <b>Virtual Card Sold</b>\n\nUser: <code>${userId}</code>\nCard: ${card.cardType.toUpperCase()} ending ${card.cardNumber.slice(-4)}\nPrice: $${price.toFixed(2)}`, { parse_mode: 'HTML' }).catch(() => { });
         }
@@ -6662,6 +6780,7 @@ app.get('/api/admin/costs', (req, res) => {
             adReward: settings.adReward || 7,
             zeroBalanceAdReward: settings.zeroBalanceAdReward || 7,
             taskReward: settings.taskReward || 10,
+            dailyReward: settings.dailyReward !== undefined ? settings.dailyReward : (settings.taskReward || 10),
 
             // System Costs
             premiumEmailCost: settings.premiumEmailCost || 0,
@@ -6675,25 +6794,24 @@ app.get('/api/admin/costs', (req, res) => {
             gmailCost: costs.gmail || 20,
             hotmailCost: costs.hotmail || 25,
             tempMailCost: costs.tempmail || 10,
+            studentEmailCost: costs.student || 50,
             renewMailCost: costs.renewmail || 30,
+            tempmailCurrency: costs.tempmailCurrency || 'token',
+            gmailCurrency: costs.gmailCurrency || 'token',
+            hotmailCurrency: costs.hotmailCurrency || 'token',
+            studentCurrency: costs.studentCurrency || 'token',
             verificationCost: costs.verification || 10,
-            geminiCost: costs.gemini || 50,
-            chatgptCost: costs.gpt || 100,
-            spotifyCost: costs.spotify || 50,
-            youtubeCost: costs.youtube || 50,
-            teacherCost: costs.teacher || 100,
-            militaryCost: costs.military || 100,
             live2fa: costs.live2fa || 10,
-            liveInstagram: costs.liveInstagram || 10,
             proxyChecker: costs.proxyChecker !== undefined ? costs.proxyChecker : 1,
             numberChecker: costs.numberChecker !== undefined ? costs.numberChecker : 1,
             telegramOsint: costs.telegramOsint !== undefined ? costs.telegramOsint : 10,
+            bomber: costs.bomber !== undefined ? Number(costs.bomber) : 1,
             liveLocation: costs.liveLocation !== undefined ? costs.liveLocation : 10,
             live2faCurrency: costs.live2faCurrency || 'token',
-            liveInstagramCurrency: costs.liveInstagramCurrency || 'token',
             proxyCheckerCurrency: costs.proxyCheckerCurrency || 'token',
             numberCheckerCurrency: costs.numberCheckerCurrency || 'Gems',
             telegramOsintCurrency: costs.telegramOsintCurrency || 'Gems',
+            bomberCurrency: costs.bomberCurrency || 'Gems',
             liveLocationCurrency: costs.liveLocationCurrency || 'Gems',
 
             // USD Costs
@@ -6773,19 +6891,28 @@ app.get('/api/public/costs', (req, res) => {
             taskReward: settings.taskReward || 10,
             transferFee: settings.transferFee || 0,
             supportCost: settings.supportCost || 0,
-            gmailCost: costs.gmail || 0,
+            gmailCost: costs.gmail || 20,
+            hotmailCost: costs.hotmail || 25,
+            tempMailCost: costs.tempmail || 10,
+            studentEmailCost: costs.student || 50,
+            renewMailCost: costs.renewmail || 30,
+            tempmailCurrency: costs.tempmailCurrency || 'token',
+            gmailCurrency: costs.gmailCurrency || 'token',
+            hotmailCurrency: costs.hotmailCurrency || 'token',
+            studentCurrency: costs.studentCurrency || 'token',
             verificationCost: costs.verification || 0,
+            exchangeFee: settings.exchangeFee || 2,
             live2fa: costs.live2fa || 10,
-            liveInstagram: costs.liveInstagram || 10,
             proxyChecker: costs.proxyChecker !== undefined ? costs.proxyChecker : 1,
             numberChecker: costs.numberChecker !== undefined ? Number(costs.numberChecker) : 1,
             telegramOsint: costs.telegramOsint !== undefined ? Number(costs.telegramOsint) : 10,
+            bomber: costs.bomber !== undefined ? Number(costs.bomber) : 1,
             liveLocation: costs.liveLocation !== undefined ? Number(costs.liveLocation) : 10,
             live2faCurrency: costs.live2faCurrency || 'token',
-            liveInstagramCurrency: costs.liveInstagramCurrency || 'token',
             proxyCheckerCurrency: costs.proxyCheckerCurrency || 'token',
             numberCheckerCurrency: costs.numberCheckerCurrency || 'Gems',
             telegramOsintCurrency: costs.telegramOsintCurrency || 'Gems',
+            bomberCurrency: costs.bomberCurrency || 'Gems',
             liveLocationCurrency: costs.liveLocationCurrency || 'Gems',
             usdToToken: settings.usdToToken || 100000,
             usdToGems: settings.usdToGems || 1000,
@@ -6827,6 +6954,7 @@ app.post('/api/admin/costs', (req, res) => {
     if (payload.adReward !== undefined) db.data.settings.adReward = parseInt(payload.adReward);
     if (payload.zeroBalanceAdReward !== undefined) db.data.settings.zeroBalanceAdReward = parseInt(payload.zeroBalanceAdReward);
     if (payload.taskReward !== undefined) db.data.settings.taskReward = parseInt(payload.taskReward);
+    if (payload.dailyReward !== undefined) db.data.settings.dailyReward = parseInt(payload.dailyReward);
 
     // System Costs
     if (payload.premiumEmailCost !== undefined) db.data.settings.premiumEmailCost = parseInt(payload.premiumEmailCost);
@@ -6861,16 +6989,14 @@ app.post('/api/admin/costs', (req, res) => {
     if (payload.gmailCost !== undefined) db.data.settings.costs.gmail = parseInt(payload.gmailCost);
     if (payload.hotmailCost !== undefined) db.data.settings.costs.hotmail = parseInt(payload.hotmailCost);
     if (payload.tempMailCost !== undefined) db.data.settings.costs.tempmail = parseInt(payload.tempMailCost);
+    if (payload.studentEmailCost !== undefined) db.data.settings.costs.student = parseInt(payload.studentEmailCost);
     if (payload.renewMailCost !== undefined) db.data.settings.costs.renewmail = parseInt(payload.renewMailCost);
+    if (payload.tempmailCurrency !== undefined) db.data.settings.costs.tempmailCurrency = payload.tempmailCurrency;
+    if (payload.gmailCurrency !== undefined) db.data.settings.costs.gmailCurrency = payload.gmailCurrency;
+    if (payload.hotmailCurrency !== undefined) db.data.settings.costs.hotmailCurrency = payload.hotmailCurrency;
+    if (payload.studentCurrency !== undefined) db.data.settings.costs.studentCurrency = payload.studentCurrency;
     if (payload.verificationCost !== undefined) db.data.settings.costs.verification = parseInt(payload.verificationCost);
-    if (payload.geminiCost !== undefined) db.data.settings.costs.gemini = parseInt(payload.geminiCost);
-    if (payload.chatgptCost !== undefined) db.data.settings.costs.gpt = parseInt(payload.chatgptCost);
-    if (payload.spotifyCost !== undefined) db.data.settings.costs.spotify = parseInt(payload.spotifyCost);
-    if (payload.youtubeCost !== undefined) db.data.settings.costs.youtube = parseInt(payload.youtubeCost);
-    if (payload.teacherCost !== undefined) db.data.settings.costs.teacher = parseInt(payload.teacherCost);
-    if (payload.militaryCost !== undefined) db.data.settings.costs.military = parseInt(payload.militaryCost);
     if (payload.live2faCost !== undefined) db.data.settings.costs.live2fa = parseInt(payload.live2faCost);
-    if (payload.liveInstagramCost !== undefined) db.data.settings.costs.liveInstagram = parseInt(payload.liveInstagramCost);
     if (payload.proxyCheckerCost !== undefined) {
         const parsedProxyCost = parseFloat(payload.proxyCheckerCost);
         db.data.settings.costs.proxyChecker = isNaN(parsedProxyCost) ? 1 : Math.max(0, parsedProxyCost);
@@ -6883,6 +7009,10 @@ app.post('/api/admin/costs', (req, res) => {
         const parsedTgCost = parseFloat(payload.telegramOsintCost);
         db.data.settings.costs.telegramOsint = isNaN(parsedTgCost) ? 10 : Math.max(0, parsedTgCost);
     }
+    if (payload.bomberCost !== undefined) {
+        const parsedBomberCost = parseFloat(payload.bomberCost);
+        db.data.settings.costs.bomber = isNaN(parsedBomberCost) ? 1 : Math.max(0, parsedBomberCost);
+    }
     if (payload.liveLocationCost !== undefined) {
         const parsedLocCost = parseFloat(payload.liveLocationCost);
         db.data.settings.costs.liveLocation = isNaN(parsedLocCost) ? 10 : Math.max(0, parsedLocCost);
@@ -6892,6 +7022,7 @@ app.post('/api/admin/costs', (req, res) => {
     if (payload.proxyCheckerCurrency !== undefined) db.data.settings.costs.proxyCheckerCurrency = payload.proxyCheckerCurrency;
     if (payload.numberCheckerCurrency !== undefined) db.data.settings.costs.numberCheckerCurrency = payload.numberCheckerCurrency;
     if (payload.telegramOsintCurrency !== undefined) db.data.settings.costs.telegramOsintCurrency = payload.telegramOsintCurrency;
+    if (payload.bomberCurrency !== undefined) db.data.settings.costs.bomberCurrency = payload.bomberCurrency;
     if (payload.liveLocationCurrency !== undefined) db.data.settings.costs.liveLocationCurrency = payload.liveLocationCurrency;
 
     // USD Costs
@@ -6986,11 +7117,12 @@ app.post('/api/user/send-message', async (req, res) => {
     await db.updateUser(user);
 
     // Notify Admin via Telegram if available
-    if (bot && config.ADMIN_ID) {
+    const notifyAdminId = getAdminId();
+    if (bot && notifyAdminId) {
         const name = user.firstName || user.username || userId;
         const langLabel = lang === 'bn' ? '🇧🇩 Bengali' : lang === 'hi' ? '🇮🇳 Hindi' : '🇬🇧 English';
         const adminMsg = `📬 <b>New Support Message</b>\n\nUser: <b>${name}</b> (<code>${userId}</code>)\nLanguage: ${langLabel}\nMessage: ${message}\n\n<i>Reply from Web Admin Panel.</i>`;
-        bot.sendMessage(config.ADMIN_ID, adminMsg, { parse_mode: 'HTML' }).catch(e => console.error('Support notify error:', e.message));
+        bot.sendMessage(notifyAdminId, adminMsg, { parse_mode: 'HTML' }).catch(e => console.error('Support notify error:', e.message));
     }
 
     res.json({ success: true, message: 'Message sent to support' });
@@ -7478,10 +7610,14 @@ app.delete('/api/admin/history-item/:userId/:date', (req, res) => {
 // API: Admin - Reset Only History Logs (Transactions + User History)
 app.post('/api/admin/reset-history', async (req, res) => {
     try {
-        const userId = req.body && req.body.userId;
-        if (userId) {
-            const userObj = await db.getUser(userId);
-            if (!userObj || !userObj.adminVerified) return res.json({ success: false, message: 'Unauthorized' });
+        const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+        const userId = (req.body && req.body.userId) || req.headers['x-user-id'] || '';
+        const isSessionAdmin = verifyAdminToken(auth);
+        const currentAdminId = String(getAdminId() || '').trim();
+        const userObj = userId ? await db.getUser(userId) : null;
+        const isIdAdmin = !!(userId && currentAdminId && String(userId).trim() === currentAdminId) || !!(userObj && userObj.role === 'admin' && userObj.adminVerified);
+        if (!isSessionAdmin && !isIdAdmin) {
+            return res.status(401).json({ success: false, message: 'Unauthorized' });
         }
 
         db.data.transactions = [];
@@ -7503,10 +7639,14 @@ app.post('/api/admin/reset-history', async (req, res) => {
 // API: Admin - Reset Leaderboard Stats (Ranking Data)
 app.post('/api/admin/reset-leaderboards', async (req, res) => {
     try {
-        const userId = req.body && req.body.userId;
-        if (userId) {
-            const userObj = await db.getUser(userId);
-            if (!userObj || !userObj.adminVerified) return res.json({ success: false, message: 'Unauthorized' });
+        const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+        const userId = (req.body && req.body.userId) || req.headers['x-user-id'] || '';
+        const isSessionAdmin = verifyAdminToken(auth);
+        const currentAdminId = String(getAdminId() || '').trim();
+        const userObj = userId ? await db.getUser(userId) : null;
+        const isIdAdmin = !!(userId && currentAdminId && String(userId).trim() === currentAdminId) || !!(userObj && userObj.role === 'admin' && userObj.adminVerified);
+        if (!isSessionAdmin && !isIdAdmin) {
+            return res.status(401).json({ success: false, message: 'Unauthorized' });
         }
 
         const users = db.data.users || {};
@@ -7528,10 +7668,14 @@ app.post('/api/admin/reset-leaderboards', async (req, res) => {
 // API: Admin - Clear All Everything (Logs + Rankings + User Activity)
 app.post('/api/admin/reset-transactions', async (req, res) => {
     try {
-        const userId = req.body && req.body.userId;
-        if (userId) {
-            const userObj = await db.getUser(userId);
-            if (!userObj || !userObj.adminVerified) return res.json({ success: false, message: 'Unauthorized' });
+        const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+        const userId = (req.body && req.body.userId) || req.headers['x-user-id'] || '';
+        const isSessionAdmin = verifyAdminToken(auth);
+        const currentAdminId = String(getAdminId() || '').trim();
+        const userObj = userId ? await db.getUser(userId) : null;
+        const isIdAdmin = !!(userId && currentAdminId && String(userId).trim() === currentAdminId) || !!(userObj && userObj.role === 'admin' && userObj.adminVerified);
+        if (!isSessionAdmin && !isIdAdmin) {
+            return res.status(401).json({ success: false, message: 'Unauthorized' });
         }
 
         db.data.transactions = [];
@@ -7617,7 +7761,7 @@ app.post('/api/admin/chat-ai', (req, res) => {
 });
 
 // API: Database Export (Send to Admin)
-app.get('/api/admin/db/export', async (req, res) => {
+app.get('/api/admin/db/export', requireAdminSession, async (req, res) => {
     try {
         const result = await _runBackup('manual');
         res.json({ success: true, message: 'Manual backup generated and sent to Telegram', file: result.fileName });
@@ -7628,7 +7772,7 @@ app.get('/api/admin/db/export', async (req, res) => {
 });
 
 // API: Database Import
-app.post('/api/admin/db/import', async (req, res) => {
+app.post('/api/admin/db/import', requireAdminSession, async (req, res) => {
     try {
         const newData = req.body.data;
         if (!newData || typeof newData !== 'object') {
@@ -7647,11 +7791,11 @@ app.post('/api/admin/db/import', async (req, res) => {
             if (!db.data[key]) db.data[key] = newData[key];
         });
 
-        db.save(true);
+        await db.save(true);
 
-        const adminId = process.env.ADMIN_ID;
+        const adminId = getAdminId();
         if (bot && adminId) {
-            await bot.sendMessage(adminId, '✅ <b>Database Imported & Merged</b>\n\nA new JSON database file was uploaded via Web Admin.', { parse_mode: 'HTML' });
+            await bot.sendMessage(adminId, '✅ <b>Database Imported & Merged</b>\n\nA new JSON database file was uploaded via Web Admin.', { parse_mode: 'HTML' }).catch(() => {});
         }
 
         res.json({ success: true, message: 'Database updated successfully' });
@@ -7662,7 +7806,7 @@ app.post('/api/admin/db/import', async (req, res) => {
 });
 
 // API: Database Wipe
-app.post('/api/admin/db/wipe', async (req, res) => {
+app.post('/api/admin/db/wipe', requireAdminSession, async (req, res) => {
     try {
         // Execute complete database wipe across local JSON and MySQL
         await db.wipe();
@@ -7678,7 +7822,7 @@ app.post('/api/admin/db/wipe', async (req, res) => {
             }
         } catch (e) { /* ignore */ }
 
-        const adminId = config.ADMIN_ID || process.env.ADMIN_ID;
+        const adminId = getAdminId();
         if (bot && adminId) {
             await bot.sendMessage(adminId, '⚠️ <b>Database Wiped</b>\n\nAll users, test, and demo data were permanently deleted via Web Admin.\n\n✅ MySQL also wiped clean.', { parse_mode: 'HTML' }).catch(() => { });
         }
@@ -8799,14 +8943,14 @@ app.post('/api/admin/settings', (req, res) => {
 });
 
 // API: Admin - Get API Keys
-app.get('/api/admin/apikeys', (req, res) => {
+app.get('/api/admin/apikeys', requireAdminSession, (req, res) => {
     const apiKeys = db.data.apiKeys || {};
     const adminSettings = db.data.adminSettings || {};
     res.json({
         success: true,
         apiKeys: {
-            botToken: apiKeys.botToken || '',
-            backupBotToken: apiKeys.backupBotToken || '',
+            botToken: apiKeys._botTokenCleared ? '' : (apiKeys.botToken || ''),
+            backupBotToken: apiKeys._backupBotTokenCleared ? '' : (apiKeys.backupBotToken || ''),
             adminId: apiKeys.adminId || '',
             aiAssistantUrl: apiKeys.aiAssistantUrl || '',
             aiAssistantKey: apiKeys.aiAssistantKey || '',
@@ -8829,25 +8973,119 @@ app.get('/api/admin/apikeys', (req, res) => {
             autoFolderLink: apiKeys.autoFolderLink || '',
             botName: adminSettings.botName || 'SMS BOT'
         },
+        botStatus: global._botStatus || null,
         dbConfig: null // MySQL connection is configured via DB_HOST/DB_USER/DB_PASSWORD/DB_NAME env vars
     });
 });
 
-// API: Admin - Update API Keys
-app.post('/api/admin/apikeys', (req, res) => {
+// API: Admin - Update API Keys (clears old admin privileges, tokens & caches atomically)
+app.post('/api/admin/apikeys', requireAdminSession, async (req, res) => {
     const { botToken, backupBotToken, adminId, aiAssistantUrl, aiAssistantKey, aiAssistantModel, aiAssistantPrompt, aiAssistantAlertAdmin, bytezKey, openRouterKey, mainboardApiKey, smtpLabsKey, gmailClientId, gmailClientSecret, miniAppUrl, requiredChannel, requiredGroup, requiredChannels, requiredGroups, requiredYoutube, supportLink, adReward, welcomeMessage, welcomeCredits, autoFolderLink, botName } = req.body;
 
     if (!db.data.apiKeys) db.data.apiKeys = {};
+    if (!db.data.adminSettings) db.data.adminSettings = {};
+
+    const prevAdminId = String(getAdminId() || '').trim();
+    const prevBotToken = String(db.data.apiKeys.botToken || config.TELEGRAM_BOT_TOKEN || '').trim();
+    const prevBackupToken = String(db.data.apiKeys.backupBotToken || config.BACKUP_BOT_TOKEN || '').trim();
 
     if (botToken !== undefined) {
-        db.data.apiKeys.botToken = String(botToken).trim();
-        if (db.data.apiKeys.botToken) config.TELEGRAM_BOT_TOKEN = db.data.apiKeys.botToken;
+        const cleanBotToken = String(botToken).trim();
+        db.data.apiKeys.botToken = cleanBotToken;
+        if (cleanBotToken) {
+            db.data.apiKeys._botTokenCleared = false;
+            config.TELEGRAM_BOT_TOKEN = cleanBotToken;
+            process.env.TELEGRAM_BOT_TOKEN = cleanBotToken;
+        } else {
+            db.data.apiKeys._botTokenCleared = true;
+            config.TELEGRAM_BOT_TOKEN = '';
+            delete process.env.TELEGRAM_BOT_TOKEN;
+        }
     }
+
     if (backupBotToken !== undefined) {
-        db.data.apiKeys.backupBotToken = String(backupBotToken).trim();
-        if (db.data.apiKeys.backupBotToken) config.BACKUP_BOT_TOKEN = db.data.apiKeys.backupBotToken;
+        const cleanBackupToken = String(backupBotToken).trim();
+        db.data.apiKeys.backupBotToken = cleanBackupToken;
+        backupBot = null; // Force clean re-init with updated token
+        if (cleanBackupToken) {
+            db.data.apiKeys._backupBotTokenCleared = false;
+            config.BACKUP_BOT_TOKEN = cleanBackupToken;
+            process.env.BACKUP_BOT_TOKEN = cleanBackupToken;
+        } else {
+            db.data.apiKeys._backupBotTokenCleared = true;
+            config.BACKUP_BOT_TOKEN = '';
+            delete process.env.BACKUP_BOT_TOKEN;
+        }
     }
-    if (adminId !== undefined) db.data.apiKeys.adminId = adminId;
+
+    let adminChanged = false;
+    let newToken = null;
+    if (adminId !== undefined) {
+        const nextAdminId = String(adminId).trim();
+        db.data.apiKeys.adminId = nextAdminId;
+        if (db.data.settings && db.data.settings.adminId !== undefined) db.data.settings.adminId = nextAdminId;
+        if (db.data.adminSettings && db.data.adminSettings.adminId !== undefined) db.data.adminSettings.adminId = nextAdminId;
+
+        config.ADMIN_ID = nextAdminId;
+        config.BACKUP_CHAT_ID = nextAdminId;
+        if (nextAdminId) {
+            process.env.ADMIN_ID = nextAdminId;
+        } else {
+            delete process.env.ADMIN_ID;
+        }
+
+        // Sync config.ALLOWED_USER_IDS (remove old admin, register new admin)
+        if (!Array.isArray(config.ALLOWED_USER_IDS)) config.ALLOWED_USER_IDS = [];
+        config.ALLOWED_USER_IDS = config.ALLOWED_USER_IDS.filter(id => String(id).trim() !== prevAdminId);
+        if (nextAdminId && !config.ALLOWED_USER_IDS.includes(nextAdminId)) {
+            config.ALLOWED_USER_IDS.push(nextAdminId);
+        }
+
+        const changedUsers = [];
+        if (db.data.users && typeof db.data.users === 'object') {
+            Object.keys(db.data.users).forEach(uid => {
+                const u = db.data.users[uid];
+                if (!u) return;
+                const uidStr = String(uid).trim();
+                const isOldAdmin = (prevAdminId && prevAdminId !== nextAdminId && uidStr === prevAdminId);
+                const isStaleAdminRole = ((u.role === 'admin' || u.role === 'superadmin') && uidStr !== nextAdminId);
+                if (isOldAdmin || isStaleAdminRole) {
+                    u.role = 'user';
+                    u.adminVerified = false;
+                    u.verifiedByAdmin = false;
+                    if (u.helperAdminEnabled !== undefined) u.helperAdminEnabled = false;
+                    changedUsers.push(u);
+                }
+            });
+            if (nextAdminId && db.data.users[nextAdminId]) {
+                db.data.users[nextAdminId].role = 'admin';
+                db.data.users[nextAdminId].verified = true;
+                db.data.users[nextAdminId].adminVerified = true;
+                changedUsers.push(db.data.users[nextAdminId]);
+            }
+        }
+        for (const cu of changedUsers) {
+            if (typeof db.updateUser === 'function') {
+                await db.updateUser(cu);
+            }
+        }
+
+        if (prevAdminId !== nextAdminId) {
+            adminChanged = true;
+            // Also remove previous primary admin ID from helperAdmins list if present
+            if (Array.isArray(db.data.helperAdmins) && prevAdminId) {
+                db.data.helperAdmins = db.data.helperAdmins.filter(h => String(h.userId || h).trim() !== prevAdminId);
+            }
+            // Update dbBackupChatId if it was tied to the old admin ID
+            if (db.data.adminSettings.dbBackupChatId && String(db.data.adminSettings.dbBackupChatId).trim() === prevAdminId) {
+                db.data.adminSettings.dbBackupChatId = nextAdminId;
+            }
+            // Rotate session signing secret so old admin tokens become invalid; return fresh token to active Admin UI
+            db.data.adminSettings._sessionSecret = crypto.randomBytes(32).toString('hex');
+            newToken = issueAdminToken();
+        }
+    }
+
     if (aiAssistantUrl !== undefined) db.data.apiKeys.aiAssistantUrl = aiAssistantUrl;
     if (aiAssistantKey !== undefined) db.data.apiKeys.aiAssistantKey = aiAssistantKey;
     if (aiAssistantModel !== undefined) db.data.apiKeys.aiAssistantModel = aiAssistantModel;
@@ -8855,11 +9093,11 @@ app.post('/api/admin/apikeys', (req, res) => {
     if (aiAssistantAlertAdmin !== undefined) db.data.apiKeys.aiAssistantAlertAdmin = aiAssistantAlertAdmin === true || aiAssistantAlertAdmin === 'true';
     if (bytezKey !== undefined) {
         db.data.apiKeys.bytezKey = bytezKey;
-        db.data.apiKeys.bytezApiKey = bytezKey; // sync both naming conventions
+        db.data.apiKeys.bytezApiKey = bytezKey;
     }
     if (openRouterKey !== undefined) {
         db.data.apiKeys.openRouterKey = openRouterKey;
-        db.data.apiKeys.openrouterApiKey = openRouterKey; // sync both naming conventions
+        db.data.apiKeys.openrouterApiKey = openRouterKey;
     }
     if (mainboardApiKey !== undefined) db.data.apiKeys.mainboardApiKey = mainboardApiKey;
     if (smtpLabsKey !== undefined) db.data.apiKeys.smtpLabsKey = smtpLabsKey;
@@ -8868,12 +9106,10 @@ app.post('/api/admin/apikeys', (req, res) => {
     if (miniAppUrl !== undefined) db.data.apiKeys.miniAppUrl = miniAppUrl;
 
     if (requiredChannels !== undefined) {
-        // Normalize and deduplicate channels
         const normalized = (Array.isArray(requiredChannels) ? requiredChannels : [requiredChannels])
             .map(c => normalizeChatIdentifier(c))
             .filter(Boolean);
         const unique = [...new Set(normalized)];
-        
         db.data.apiKeys.requiredChannels = unique;
         const primaryChannel = unique.length > 0 ? unique[0] : '';
         db.data.apiKeys.requiredChannel = primaryChannel;
@@ -8888,12 +9124,10 @@ app.post('/api/admin/apikeys', (req, res) => {
     }
 
     if (requiredGroups !== undefined) {
-        // Normalize and deduplicate groups
         const normalized = (Array.isArray(requiredGroups) ? requiredGroups : [requiredGroups])
             .map(g => normalizeChatIdentifier(g))
             .filter(Boolean);
         const unique = [...new Set(normalized)];
-
         db.data.apiKeys.requiredGroups = unique;
         const primaryGroup = unique.length > 0 ? unique[0] : '';
         db.data.apiKeys.requiredGroup = primaryGroup;
@@ -8909,7 +9143,6 @@ app.post('/api/admin/apikeys', (req, res) => {
     if (requiredYoutube !== undefined) db.data.apiKeys.requiredYoutube = requiredYoutube;
     if (supportLink !== undefined) {
         db.data.apiKeys.supportLink = supportLink;
-        if (!db.data.adminSettings) db.data.adminSettings = {};
         db.data.adminSettings.supportUsername = supportLink;
         if (!db.data.settings) db.data.settings = {};
         db.data.settings.supportUsername = supportLink;
@@ -8919,30 +9152,38 @@ app.post('/api/admin/apikeys', (req, res) => {
     if (autoFolderLink !== undefined) db.data.apiKeys.autoFolderLink = autoFolderLink;
 
     if (botName !== undefined && botName.trim()) {
-        if (!db.data.adminSettings) db.data.adminSettings = {};
         db.data.adminSettings.botName = botName.trim();
     }
 
     if (welcomeCredits !== undefined) {
-        if (!db.data.adminSettings) db.data.adminSettings = {};
         db.data.adminSettings.welcomeCredits = welcomeCredits;
     }
 
-    db.save(true);
+    await db.save(true);
     db.triggerSystemUpdate();
 
-    // Dynamically reload Telegram Bot if reload function is registered
-    if (typeof global.reloadBotInstance === 'function') {
-        global.reloadBotInstance().catch(err => {
+    let botStatus = null;
+    const tokenChanged = (botToken !== undefined && String(botToken).trim() !== prevBotToken) ||
+        (backupBotToken !== undefined && String(backupBotToken).trim() !== prevBackupToken);
+    if (typeof global.reloadBotInstance === 'function' && (tokenChanged || adminChanged)) {
+        try {
+            botStatus = await global.reloadBotInstance();
+        } catch (err) {
             console.error('[SERVER] Failed to dynamically reload Telegram Bot:', err.message);
-        });
+        }
     }
 
-    res.json({ success: true, message: 'API Keys and Settings updated successfully' });
+    res.json({
+        success: true,
+        message: adminChanged ? 'Admin ID updated & previous admin permissions cleared' : 'API Keys and Settings updated successfully',
+        adminChanged,
+        newToken,
+        botStatus
+    });
 });
 
 // API: Admin - Get Database Config
-app.get('/api/admin/dbconfig', (req, res) => {
+app.get('/api/admin/dbconfig', requireAdminSession, (req, res) => {
     res.json({
         success: true,
         dbConfig: null // MySQL connection is configured via DB_HOST/DB_USER/DB_PASSWORD/DB_NAME env vars
@@ -8950,35 +9191,31 @@ app.get('/api/admin/dbconfig', (req, res) => {
 });
 
 // API: Admin - Update Database Config (JSON Upload)
-app.post('/api/admin/dbconfig', async (req, res) => {
+app.post('/api/admin/dbconfig', requireAdminSession, async (req, res) => {
     try {
-        // The body should be the Database config object
-        const config = req.body;
-
-        if (!config || typeof config !== 'object') {
+        const cfg = req.body;
+        if (!cfg || typeof cfg !== 'object') {
             return res.json({ success: false, message: 'Invalid config format. Expected JSON object.' });
         }
-
-        // Store the config in database memory (MySQL connection is configured via env vars)
-        // Note: Firebase config is no longer used; MySQL is configured via DB_HOST/DB_USER/DB_PASSWORD/DB_NAME env vars.
-
-        db.save(true);
-
+        await db.save(true);
         res.json({ success: true, message: 'Database configuration saved.' });
     } catch (e) {
         res.json({ success: false, message: 'Error updating database config: ' + e.message });
     }
 });
 
-// API: Admin - Restart Bot
-app.post('/api/admin/restart-bot', (req, res) => {
-    res.json({ success: true, message: 'Bot restart initiated' });
-
-    // Trigger restart after a short delay to allow response to be sent
-    setTimeout(() => {
-        console.log('[ADMIN] Bot restart triggered via API');
-        process.exit(0); // Exit and let process manager (PM2/nodemon) restart
-    }, 1000);
+// API: Admin - Restart Bot (hot-reloads Main, Assistant, and Backup bots without killing web server)
+app.post('/api/admin/restart-bot', requireAdminSession, async (req, res) => {
+    try {
+        backupBot = null;
+        let botStatus = null;
+        if (typeof global.reloadBotInstance === 'function') {
+            botStatus = await global.reloadBotInstance();
+        }
+        res.json({ success: true, message: 'Bot instances restarted successfully', botStatus });
+    } catch (e) {
+        res.json({ success: false, message: 'Restart failed: ' + e.message });
+    }
 });
 
 // =============================================
@@ -9030,7 +9267,6 @@ function getDefaultFeatureFlags() {
         live2fa: true,
         liveInstagram: true,
         proxyChecker: true,
-        emailVerification: true,
 
         // Finance
         depositBinance: true,
@@ -9046,6 +9282,7 @@ function getFeatureFlags() {
     delete db.data.featureFlags.liveFacebook;
     delete db.data.featureFlags.liveTiktok;
     delete db.data.featureFlags.liveTwitter;
+    delete db.data.featureFlags.emailVerification;
     const defaults = getDefaultFeatureFlags();
     // Merge defaults (keeps newly added keys enabled by default)
     db.data.featureFlags = { ...defaults, ...db.data.featureFlags };
@@ -9469,15 +9706,26 @@ app.delete('/api/admin/services/:id', (req, res) => {
 });
 
 // API: Admin - Shop Items
-app.get('/api/admin/shop', (req, res) => {
+app.get('/api/admin/shop', requireAdminSession, (req, res) => {
     const items = db.data.shopItems || {};
     res.json({ success: true, shopItems: Object.values(items) });
 });
 
-// Public API: Get Shop Items (for user panel)
+// Public API: Get Shop Items (for user panel — strictly sanitized, never exposes unsold accounts or IMAP appPassword)
 app.get('/api/shop', (req, res) => {
     const items = db.data.shopItems || {};
-    res.json({ success: true, shopItems: Object.values(items) });
+    const safeItems = Object.values(items).map(it => {
+        if (!it || typeof it !== 'object') return null;
+        const stockCount = Array.isArray(it.accounts) && it.accounts.length > 0
+            ? it.accounts.length
+            : (parseInt(it.stock) || 0);
+        const { accounts, emailVerification, ...rest } = it;
+        return {
+            ...rest,
+            stock: stockCount
+        };
+    }).filter(Boolean);
+    res.json({ success: true, shopItems: safeItems });
 });
 
 // POST: User buys a shop item — deducts balance and delivers account
@@ -9551,17 +9799,18 @@ app.post('/api/shop/buy', async (req, res) => {
     }
 
     // Save purchase to user history
+    const purchasedAt = Date.now();
     if (!user.history) user.history = [];
     user.history.unshift({
         type: 'account_purchase',
         amount: priceNum,
-        currency: isUSD ? 'USD' : 'TC',
+        currency: isUSD ? 'USD' : (isGems ? 'Gems' : 'TC'),
         category: item.name || itemId,
-        reward: priceNum === 0 ? 'FREE' : (isUSD ? `-$${priceNum}` : `-${priceNum} TC`),
-        detail: `${item.name || itemId}${deliveredAccount ? ' — ' + (deliveredAccount.email || '') : ''}`,
-        email: deliveredAccount ? (deliveredAccount.email || '') : '',
+        reward: priceNum === 0 ? 'FREE' : (isUSD ? `-$${priceNum}` : (isGems ? `-${priceNum} 💎` : `-${priceNum} TC`)),
+        detail: `${item.name || itemId}${deliveredAccount ? ' — ' + (deliveredAccount.licenseKey || deliveredAccount.email || '') : ''}`,
+        email: deliveredAccount ? (deliveredAccount.licenseKey || deliveredAccount.email || '') : '',
         password: deliveredAccount ? (deliveredAccount.password || '') : '',
-        date: Date.now()
+        date: purchasedAt
     });
 
     // Save to purchasedAccounts
@@ -9571,11 +9820,12 @@ app.post('/api/shop/buy', async (req, res) => {
         email: deliveredAccount ? (deliveredAccount.email || '') : '',
         password: deliveredAccount ? (deliveredAccount.password || '') : '',
         twofa: deliveredAccount ? (deliveredAccount.twofa || '') : '',
+        licenseKey: deliveredAccount ? (deliveredAccount.licenseKey || '') : '',
+        info: deliveredAccount ? (deliveredAccount.info || '') : '',
         category: item.name || itemId,
         price: priceNum,
-        purchasedAt: Date.now(),
-        // Save additional fields if deliveredAccount is present:
-        accountType: deliveredAccount ? (deliveredAccount.accountType || 'other') : 'other',
+        purchasedAt: purchasedAt,
+        accountType: deliveredAccount ? (deliveredAccount.accountType || item.accountType || 'other') : (item.accountType || 'other'),
         cardHolder: deliveredAccount ? (deliveredAccount.cardHolder || '') : '',
         cardNumber: deliveredAccount ? (deliveredAccount.cardNumber || '') : '',
         expiry: deliveredAccount ? (deliveredAccount.expiry || '') : '',
@@ -9588,26 +9838,32 @@ app.post('/api/shop/buy', async (req, res) => {
         passiveLabel: deliveredAccount ? (deliveredAccount.label || '') : '',
         recoveryEmail: deliveredAccount ? (deliveredAccount.recoveryEmail || '') : '',
         proxyProtocol: deliveredAccount ? (deliveredAccount.proxyProtocol || '') : '',
-        linkedEmail: deliveredAccount ? (deliveredAccount.linkedEmail || '') : '',
-        emailVerification: deliveredAccount && deliveredAccount.emailVerification ? deliveredAccount.emailVerification : (item.emailVerification || null)
+        linkedEmail: deliveredAccount ? (deliveredAccount.linkedEmail || '') : ''
     });
 
     db.save(true);
     await db.updateUser(user);
 
-    const newBalance = isUSD ? user.usd : db.getTokenBalance(user);
+    const newBalance = isUSD ? user.usd : (isGems ? bhGetGems(user) : db.getTokenBalance(user));
 
     res.json({
         success: true,
         newBalance,
         itemName: item.name || itemId,
+        itemId,
+        boughtAt: purchasedAt,
         isFree: priceNum === 0,
         account: deliveredAccount ? {
-            email: deliveredAccount.accountType === 'vcard' || deliveredAccount.accountType === 'passivecard' ? '' : (deliveredAccount.email || ''),
+            itemId,
+            boughtAt: purchasedAt,
+            email: deliveredAccount.accountType === 'vcard' ? '' : (deliveredAccount.email || ''),
             password: deliveredAccount.password || '',
             twofa: deliveredAccount.twofa || '',
-            info: '',
-            accountType: deliveredAccount.accountType || 'other',
+            licenseKey: deliveredAccount.licenseKey || (deliveredAccount.accountType === 'license' ? (deliveredAccount.email || '') : ''),
+            info: deliveredAccount.info || '',
+            recoveryEmail: deliveredAccount.recoveryEmail || '',
+            proxyProtocol: deliveredAccount.proxyProtocol || '',
+            accountType: deliveredAccount.accountType || item.accountType || 'other',
             cardHolder: deliveredAccount.cardHolder || '',
             cardNumber: deliveredAccount.cardNumber || '',
             expiry: deliveredAccount.expiry || '',
@@ -9617,9 +9873,7 @@ app.post('/api/shop/buy', async (req, res) => {
             zip: deliveredAccount.zip || '',
             country: deliveredAccount.country || '',
             cardType: deliveredAccount.cardType || '',
-            passiveLabel: deliveredAccount.label || '',
-            emailVerification: deliveredAccount && deliveredAccount.emailVerification ? deliveredAccount.emailVerification : (item.emailVerification || null),
-            hasLinkedEmail: !!(deliveredAccount.email && (deliveredAccount.accountType === 'passivecard'))
+            passiveLabel: deliveredAccount.label || ''
         } : null
     });
 });
@@ -9666,7 +9920,7 @@ app.post('/api/shop/purchase/clean', async (req, res) => {
     res.json({ success: true, purchasedAccounts: user.purchasedAccounts || [] });
 });
 
-app.post('/api/admin/shop', (req, res) => {
+app.post('/api/admin/shop', requireAdminSession, (req, res) => {
     const item = req.body;
     if (!item || !item.id) return res.json({ success: false, message: 'ID required' });
 
@@ -9691,138 +9945,18 @@ app.post('/api/admin/shop', (req, res) => {
     res.json({ success: true, item: db.data.shopItems[item.id] });
 });
 
-// POST: Save Email Verification settings for shop item
-app.post('/api/admin/shop/:id/email-settings', (req, res) => {
-    const { id } = req.params;
-    const { enabled, personalEmail, appPassword, targetEmail, showEmailToBuyer, hidePersonalEmail } = req.body;
-    db.data.shopItems = db.data.shopItems || {};
-    if (!db.data.shopItems[id]) return res.json({ success: false, message: 'Shop item not found' });
-
-    db.data.shopItems[id].emailVerification = {
-        enabled: !!enabled,
-        personalEmail: personalEmail || '',
-        appPassword: appPassword || '',
-        targetEmail: targetEmail || '',
-        showEmailToBuyer: showEmailToBuyer !== undefined ? !!showEmailToBuyer : !hidePersonalEmail
-    };
-
-    // Propagate emailVerification to all existing accounts in this shop item
-    if (Array.isArray(db.data.shopItems[id].accounts)) {
-        db.data.shopItems[id].accounts.forEach(acc => {
-            acc.emailVerification = db.data.shopItems[id].emailVerification;
-        });
-    }
-
-    db.save(true);
-    res.json({ success: true, item: db.data.shopItems[id] });
-});
-
-// POST: Check live email verification OTP for a specific item account
-app.post('/api/email-verification/check', async (req, res) => {
-    try {
-        const { personalEmail, appPassword, targetEmail } = req.body;
-        if (!personalEmail || !appPassword) {
-            return res.json({ success: false, message: 'Personal email and app password required' });
-        }
-
-        const imapSimple = require('imap-simple');
-        const host = personalEmail.includes('@gmail.com') ? 'imap.gmail.com' 
-            : (personalEmail.includes('@outlook.com') || personalEmail.includes('@hotmail.com')) ? 'imap-mail.outlook.com' 
-            : 'imap.gmail.com';
-
-        const config = {
-            imap: {
-                user: personalEmail,
-                password: appPassword,
-                host: host,
-                port: 993,
-                tls: true,
-                tlsOptions: { rejectUnauthorized: false },
-                authTimeout: 12000
-            }
-        };
-
-        const connection = await imapSimple.connect(config);
-        await connection.openBox('INBOX');
-
-        const delay = new Date();
-        delay.setMinutes(delay.getMinutes() - 60);
-
-        const searchCriteria = [['SINCE', delay.toUTCString()]];
-        const fetchOptions = {
-            bodies: ['HEADER', 'TEXT'],
-            markSeen: false
-        };
-
-        const messages = await connection.search(searchCriteria, fetchOptions);
-        connection.end();
-
-        let foundOtp = null;
-        let sender = targetEmail || '';
-        let subject = '';
-        let time = new Date().toLocaleTimeString();
-
-        // Sort newest first
-        messages.reverse();
-
-        for (const item of messages) {
-            const headerPart = item.parts.find(p => p.which === 'HEADER');
-            const textPart = item.parts.find(p => p.which === 'TEXT');
-            const headers = headerPart ? headerPart.body : {};
-            const fromHeader = (headers.from && headers.from[0]) ? headers.from[0] : '';
-            const subjectHeader = (headers.subject && headers.subject[0]) ? headers.subject[0] : '';
-            const body = textPart ? textPart.body : '';
-
-            if (!targetEmail || fromHeader.toLowerCase().includes(targetEmail.toLowerCase()) || body.toLowerCase().includes(targetEmail.toLowerCase())) {
-                const extracted = otpExtractor.extractOTP(body, subjectHeader);
-                const otp = extracted ? (typeof extracted === 'object' ? extracted.otp : extracted) : null;
-                if (otp) {
-                    foundOtp = otp;
-                    sender = fromHeader;
-                    subject = subjectHeader;
-                    break;
-                }
-            }
-        }
-
-        if (foundOtp) {
-            return res.json({
-                success: true,
-                otp: foundOtp,
-                sender,
-                subject,
-                time
-            });
-        } else {
-            return res.json({
-                success: false,
-                message: 'No verification code found yet in inbox'
-            });
-        }
-    } catch (e) {
-        console.error('email-verification/check error:', e);
-        return res.json({
-            success: false,
-            message: 'IMAP connection error: ' + (e.message || 'Failed')
-        });
-    }
-});
-
-app.delete('/api/admin/shop/:id', (req, res) => {
+app.delete('/api/admin/shop/:id', requireAdminSession, (req, res) => {
     const { id } = req.params;
     if (db.data.shopItems && db.data.shopItems[id]) {
         const item = db.data.shopItems[id];
         const itemName = item.name;
 
-        // Hard Delete: Delete from shopItems
         delete db.data.shopItems[id];
 
-        // Clean references in all users
         if (db.data.users) {
             Object.keys(db.data.users).forEach(uId => {
                 const u = db.data.users[uId];
                 if (u) {
-                    // Remove from purchasedAccounts
                     if (u.purchasedAccounts && Array.isArray(u.purchasedAccounts)) {
                         u.purchasedAccounts = u.purchasedAccounts.filter(p => 
                             p.itemId !== id && 
@@ -9830,7 +9964,6 @@ app.delete('/api/admin/shop/:id', (req, res) => {
                             p.category !== id
                         );
                     }
-                    // Remove from history
                     if (u.history && Array.isArray(u.history)) {
                         u.history = u.history.filter(h => 
                             !(h.type === 'account_purchase' && (h.category === itemName || h.category === id))
@@ -9848,7 +9981,7 @@ app.delete('/api/admin/shop/:id', (req, res) => {
 });
 
 // GET shop item accounts
-app.get('/api/admin/shop/:id/accounts', (req, res) => {
+app.get('/api/admin/shop/:id/accounts', requireAdminSession, (req, res) => {
     const { id } = req.params;
     const item = db.data.shopItems && db.data.shopItems[id];
     if (!item) return res.json({ success: false, message: 'Item not found' });
@@ -9856,9 +9989,9 @@ app.get('/api/admin/shop/:id/accounts', (req, res) => {
 });
 
 // ADD account to shop item
-app.post('/api/admin/shop/:id/accounts', (req, res) => {
+app.post('/api/admin/shop/:id/accounts', requireAdminSession, (req, res) => {
     const { id } = req.params;
-    const { email, password, twofa, accountType, recoveryEmail, proxyProtocol,
+    const { email, password, twofa, accountType, recoveryEmail, proxyProtocol, licenseKey, info,
         // Virtual Card fields
         cardHolder, cardNumber, expiry, cvv, address, city, zip, country, cardType, price, linkedEmail,
         // Passive Card fields
@@ -9869,24 +10002,31 @@ app.post('/api/admin/shop/:id/accounts', (req, res) => {
     if (!db.data.shopItems[id]) return res.json({ success: false, message: 'Item not found' });
     if (!db.data.shopItems[id].accounts) db.data.shopItems[id].accounts = [];
 
-    let entry = { accountType: accountType || 'other', addedAt: Date.now() };
+    const type = accountType || db.data.shopItems[id].accountType || 'other';
+    db.data.shopItems[id].accountType = type;
 
-    if (accountType === 'vcard') {
-        // Virtual card — store card details, linkedEmail is backend-only
+    let entry = { accountType: type, addedAt: Date.now() };
+
+    if (type === 'vcard') {
         if (!cardHolder || !cardNumber) return res.json({ success: false, message: 'Card holder and number required' });
-        entry = { ...entry, cardHolder, cardNumber: cardNumber.replace(/\s/g, ''), expiry: expiry || '', cvv: cvv || '', address: address || '', city: city || '', zip: zip || '', country: country || 'US', cardType: cardType || 'visa', price: parseFloat(price) || 0, linkedEmail: linkedEmail || '', status: 'available' };
-    } else if (accountType === 'passivecard') {
-        // Passive card — linkedEmail is backend-only for OTP routing
-        if (!email) return res.json({ success: false, message: 'Linked email required for passive card' });
-        entry = { ...entry, email, label: passiveLabel || '', price: parseFloat(price) || 0, status: 'available' };
+        entry = { ...entry, cardHolder: String(cardHolder).trim(), cardNumber: String(cardNumber).replace(/\s/g, ''), expiry: expiry || '', cvv: cvv || '', address: address || '', city: city || '', zip: zip || '', country: country || 'US', cardType: cardType || 'visa', price: parseFloat(price) || 0, linkedEmail: linkedEmail || '', status: 'available' };
+    } else if (type === 'passivecard') {
+        if (!email || !password) return res.json({ success: false, message: 'Account email and password are required for Passive Card' });
+        entry = { ...entry, email: String(email).trim(), password: String(password).trim(), label: passiveLabel || '', status: 'available' };
+    } else if (type === 'license') {
+        const cleanKey = String(licenseKey || email || '').trim();
+        if (!cleanKey) return res.json({ success: false, message: 'License key is required' });
+        entry = { ...entry, licenseKey: cleanKey, email: cleanKey, password: '', twofa: '' };
+    } else if (type === 'proxy') {
+        if (!email) return res.json({ success: false, message: 'Proxy IP:Port is required' });
+        entry = { ...entry, email: String(email).trim(), password: password ? String(password).trim() : '', twofa: twofa ? String(twofa).trim() : '', proxyProtocol: (proxyProtocol || 'socks5').toLowerCase() };
+    } else if (type === 'other') {
+        if (!email && !info) return res.json({ success: false, message: 'Item details or email/username required' });
+        entry = { ...entry, email: email || '', password: password || '', twofa: twofa || '', recoveryEmail: recoveryEmail || '', info: info || '' };
     } else {
-        // Normal account
-        if (!email || !password) return res.json({ success: false, message: 'Email and password required' });
-        entry = { ...entry, email, password, twofa: twofa || '', recoveryEmail: recoveryEmail || '', proxyProtocol: proxyProtocol || '' };
-    }
-
-    if (db.data.shopItems[id].emailVerification) {
-        entry.emailVerification = db.data.shopItems[id].emailVerification;
+        // gmail, instagram, facebook
+        if (!email || !password) return res.json({ success: false, message: 'Email/Username and password required' });
+        entry = { ...entry, email: String(email).trim(), password: String(password).trim(), twofa: twofa || '', recoveryEmail: recoveryEmail || '' };
     }
 
     db.data.shopItems[id].accounts.push(entry);
@@ -9896,25 +10036,24 @@ app.post('/api/admin/shop/:id/accounts', (req, res) => {
 });
 
 // DELETE single account from shop item
-app.delete('/api/admin/shop/:id/accounts/:index', (req, res) => {
+app.delete('/api/admin/shop/:id/accounts/:index', requireAdminSession, (req, res) => {
     const { id, index } = req.params;
     const idx = parseInt(index);
     const item = db.data.shopItems && db.data.shopItems[id];
     if (!item || !item.accounts) return res.json({ success: false });
     if (idx < 0 || idx >= item.accounts.length) return res.json({ success: false });
     item.accounts.splice(idx, 1);
-    // Auto-update stock = remaining accounts
     item.stock = item.accounts.length;
     db.save(true);
     res.json({ success: true });
 });
 
 // CLEAR all accounts from shop item
-app.delete('/api/admin/shop/:id/accounts', (req, res) => {
+app.delete('/api/admin/shop/:id/accounts', requireAdminSession, (req, res) => {
     const { id } = req.params;
     if (db.data.shopItems && db.data.shopItems[id]) {
         db.data.shopItems[id].accounts = [];
-        db.data.shopItems[id].stock = 0; // Reset stock to 0
+        db.data.shopItems[id].stock = 0;
         db.save(true);
         res.json({ success: true });
     } else {
@@ -9923,7 +10062,7 @@ app.delete('/api/admin/shop/:id/accounts', (req, res) => {
 });
 
 // GOOGLE SHEET IMPORT for Shop Items
-app.post('/api/admin/shop/:id/import-sheet', async (req, res) => {
+app.post('/api/admin/shop/:id/import-sheet', requireAdminSession, async (req, res) => {
     const { id } = req.params;
     const { sheetUrl, columnMap } = req.body;
 
@@ -9931,17 +10070,14 @@ app.post('/api/admin/shop/:id/import-sheet', async (req, res) => {
     if (!db.data.shopItems || !db.data.shopItems[id]) return res.json({ success: false, message: 'Shop item not found' });
 
     try {
-        // Extract sheet ID from Google Sheets URL
         const sheetIdMatch = sheetUrl.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
         if (!sheetIdMatch) return res.json({ success: false, message: 'Invalid Google Sheets URL' });
         const sheetId = sheetIdMatch[1];
 
-        // Fetch CSV export
         const csvUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`;
         const resp = await axios.get(csvUrl, { timeout: 15000 });
         const csvText = resp.data;
 
-        // Parse CSV
         const colUser = (columnMap?.user || 'A').toUpperCase().charCodeAt(0) - 65;
         const colPass = (columnMap?.password || 'B').toUpperCase().charCodeAt(0) - 65;
         const colTwofa = (columnMap?.twofa || 'C').toUpperCase().charCodeAt(0) - 65;
@@ -10579,7 +10715,7 @@ app.get('/api/admin/verification/requirements', (req, res) => {
 });
 
 // API: Update verification requirements (Admin)
-app.post('/api/admin/verification/requirements', (req, res) => {
+app.post('/api/admin/verification/requirements', requireAdminSession, (req, res) => {
     const {
         minInvites,
         minTokens,
@@ -10624,7 +10760,7 @@ app.get('/api/user/:userId/verification-status', async (req, res) => {
 });
 
 // API: Admin verify/unverify user
-app.post('/api/admin/users/:userId/verify', async (req, res) => {
+app.post('/api/admin/users/:userId/verify', requireAdminSession, async (req, res) => {
     const { userId } = req.params;
     const { adminVerified, verified } = req.body;
 
@@ -10664,8 +10800,8 @@ app.all('/api/check-required-joins', async (req, res) => {
     const user = await db.getUser(userId);
 
     // 1. Check if user is Admin or Admin Verified
-    const adminId = db.data?.apiKeys?.adminId || config.ADMIN_ID;
-    const isAdminUser = String(userId) === String(adminId) || (user && (user.role === 'admin' || user.adminVerified || user.verifiedByAdmin));
+    const adminId = getAdminId();
+    const isAdminUser = (adminId && String(userId) === String(adminId)) || (user && (user.adminVerified || user.verifiedByAdmin));
 
     if (isAdminUser) {
         return res.json({
@@ -11799,9 +11935,10 @@ app.post('/api/user/item-sales/offer-action', (req, res) => {
         const sellerName = sale.username || 'User';
 
         // Notify Admin of rejection
-        if (bot) {
+        const rejectAdminId = getAdminId();
+        if (bot && rejectAdminId) {
             const adminMsg = `⚠️ <b>Offer Rejected</b>\n\nUser @${sellerName} (#${userId}) has rejected your price offer for <b>${itemName}</b>. The item data has been deleted.`;
-            bot.sendMessage(config.ADMIN_ID, adminMsg, { parse_mode: 'HTML' }).catch(e => console.error('Admin notify error:', e.message));
+            bot.sendMessage(rejectAdminId, adminMsg, { parse_mode: 'HTML' }).catch(e => console.error('Admin notify error:', e.message));
         }
 
         // Delete the item immediately as requested
@@ -12884,33 +13021,56 @@ async function startServer() {
         try {
             console.log(`[BOT RESTORE] Starting restoration of active bot intervals...`);
 
-            // 1. Python / Custom Bot Hosting
+            // Sanitize any leftover hardcoded mock logs on startup
+            if (Array.isArray(db.data.serverLogs)) {
+                const mockMarkers = [
+                    'API Connection Timeout (Mock)',
+                    'Free world data applied.',
+                    'Database size initial check: Minimum size met.'
+                ];
+                db.data.serverLogs = db.data.serverLogs.filter(l => {
+                    const msg = String(l?.message || '');
+                    return !mockMarkers.some(m => msg.includes(m));
+                });
+            }
+
+            // 1. Python / Custom Bot Hosting (24h daily pass billing)
             bhInitData();
             if (db.data.botHosting && db.data.botHosting.bots) {
                 let bhRestored = 0;
-                for (const bot of Object.values(db.data.botHosting.bots)) {
-                    if (bot.status === 'running' && bot.userId) {
-                        const u = await db.getUser(bot.userId);
-                        const gph = parseFloat((db.data.adminSettings && db.data.adminSettings.bhGemsPerHour) ? db.data.adminSettings.bhGemsPerHour : 1) || 1;
-                        if (!u || bhGetGems(u) <= 0) {
-                            bot.status = 'stopped'; bot.startedAt = null;
-                            console.log(`[BH RESTORE] Bot ${bot.id} stopped — no gems`);
-                        } else {
-                            const now = Date.now();
-                            if (bot.lastDeductedAt) {
-                                const elapsedMinutes = Math.floor((now - bot.lastDeductedAt) / (60 * 1000));
-                                if (elapsedMinutes >= 1) {
-                                    const gpm = gph / 60;
-                                    const totalDeduct = Math.min(bhGetGems(u), elapsedMinutes * gpm);
-                                    bhSetGems(u, Math.max(0, bhGetGems(u) - totalDeduct));
-                                    bot.gemsUsed = parseFloat(((bot.gemsUsed || 0) + totalDeduct).toFixed(6));
-                                }
-                            }
-                            bot.lastDeductedAt = now;
-                            _startBhGemInterval(bot.id, bot.userId);
-                            bhRestored++;
-                            console.log(`[BH RESTORE] Gem interval restored for BH bot ${bot.id}`);
+                const dailyRate = getBhGemsPerDay();
+                for (const botEntry of Object.values(db.data.botHosting.bots)) {
+                    if (botEntry.status === 'running' && botEntry.userId) {
+                        const u = await db.getUser(botEntry.userId);
+                        const now = Date.now();
+                        if (!botEntry.nextBillAt) {
+                            const baseTs = botEntry.lastDeductedAt || botEntry.startedAt || now;
+                            botEntry.nextBillAt = baseTs + 86400000;
                         }
+                        if (now >= botEntry.nextBillAt && dailyRate > 0) {
+                            if (!u || bhGetGems(u) < dailyRate) {
+                                botEntry.status = 'stopped';
+                                botEntry.startedAt = null;
+                                botEntry.stoppedReason = 'out_of_gems';
+                                console.log(`[BH RESTORE] Bot ${botEntry.id} stopped — no gems for 24h renewal`);
+                                continue;
+                            } else {
+                                bhSetGems(u, bhGetGems(u) - dailyRate);
+                                botEntry.gemsUsed = parseFloat(((botEntry.gemsUsed || 0) + dailyRate).toFixed(4));
+                                botEntry.nextBillAt = now + 86400000;
+                                if (!u.history) u.history = [];
+                                u.history.unshift({
+                                    type: 'bot_hosting',
+                                    amount: -dailyRate,
+                                    currency: 'Gems',
+                                    date: now,
+                                    detail: `Bot Hosting — ${botEntry.fileName} (24h)`
+                                });
+                            }
+                        }
+                        _startBhGemInterval(botEntry.id, botEntry.userId);
+                        bhRestored++;
+                        console.log(`[BH RESTORE] 24h billing timer restored for BH bot ${botEntry.id}`);
                     }
                 }
                 console.log(`[BH RESTORE] ${bhRestored} Python bot interval(s) restored`);
@@ -13260,13 +13420,6 @@ async function startServer() {
                 });
             }
 
-            // Sample Logs
-            db.logError('info', 'System initialization successful. Free world data applied.');
-            db.logError('warn', 'Database size initial check: Minimum size met.');
-            db.logError('error', 'API Connection Timeout (Mock): Reflected in logs for testing.', { endpoint: '/api/test' });
-
-            db.solveLog(db.data.serverLogs[0]?.id); // Mark initialization log as solved
-
             db.save(true);
         }
 
@@ -13419,8 +13572,9 @@ async function monitorSystemWithAI() {
 
         const report = completion.choices[0].message.content;
 
-        if (report && report.trim() !== 'SYSTEM_HEALTHY' && report.trim() !== '"SYSTEM_HEALTHY"') {
-            bot.sendMessage(config.ADMIN_ID,
+        const auditAdminId = getAdminId();
+        if (auditAdminId && bot && report && report.trim() !== 'SYSTEM_HEALTHY' && report.trim() !== '"SYSTEM_HEALTHY"') {
+            bot.sendMessage(auditAdminId,
                 `🛡️ **AI SECURITY AUDITOR REPORT**\n\n` +
                 `${report}\n\n` +
                 `🔍 *Stats based on ${users.length} total users.*`,
@@ -14538,7 +14692,7 @@ app.post('/api/smm/instagram/submit', async (req, res) => {
 
         // Notify admin
         try {
-            const adminId = process.env.ADMIN_ID || (require('../config').ADMIN_ID);
+            const adminId = getAdminId();
             if (bot && adminId) {
                 const isTraffic = orderPlatform === 'website';
                 const adminNotif = isTraffic
@@ -14767,7 +14921,7 @@ app.post('/api/admin/services/:serviceId/import-sheet', async (req, res) => {
         }
 
         // ✅ Notify admin via Telegram about successful import
-        const adminId = config.ADMIN_ID;
+        const adminId = getAdminId();
         const importedCount = accounts.length;
         const totalCount = db.data.cards[serviceId].length;
         if (bot && adminId) {
@@ -14910,9 +15064,15 @@ function bhInitData() {
     });
 }
 
-// ── Shared gem interval starter ───────────────────────────────────────────────
-// Runs every MINUTE, deducts 1/60 of hourly rate per minute
-// If gems run out → stops bot + notifies user
+function getBhGemsPerDay() {
+    const s = (db.data && db.data.adminSettings) || {};
+    const raw = s.bhGemsPerDay !== undefined ? s.bhGemsPerDay : (s.bhGemsPerHour !== undefined ? s.bhGemsPerHour : 1);
+    const val = parseFloat(raw);
+    return isNaN(val) ? 1 : Math.max(0, val);
+}
+
+// ── Shared 24-hour gem interval starter ───────────────────────────────────────
+// Checks every MINUTE whether the 24h cycle (nextBillAt) has elapsed; renews or auto-stops.
 function _startBhGemInterval(botId, userId) {
     if (!global._botHostingIntervals) global._botHostingIntervals = {};
     if (global._botHostingIntervals[botId]) {
@@ -14934,53 +15094,57 @@ function _startBhGemInterval(botId, userId) {
                 return;
             }
 
-            const u = await db.getUser(userId || entry.userId);
-            const gph = parseFloat((db.data.adminSettings && db.data.adminSettings.bhGemsPerHour) ? db.data.adminSettings.bhGemsPerHour : 1) || 1;
-            const gpm = parseFloat((gph / 60).toFixed(6)); // gems per minute
+            const now = Date.now();
+            if (!entry.nextBillAt) {
+                entry.nextBillAt = (entry.startedAt || now) + 86400000;
+                db.save(true);
+                return;
+            }
+            if (now < entry.nextBillAt) return;
 
-            if (!u || bhGetGems(u) < gpm) {
-                // Out of gems — stop bot immediately
-                entry.status = 'stopped'; entry.startedAt = null;
+            const u = await db.getUser(userId || entry.userId);
+            const dailyRate = getBhGemsPerDay();
+
+            if (dailyRate > 0 && (!u || bhGetGems(u) < dailyRate)) {
+                entry.status = 'stopped';
+                entry.startedAt = null;
+                entry.stoppedReason = 'out_of_gems';
                 clearInterval(global._botHostingIntervals[botId]);
                 delete global._botHostingIntervals[botId];
                 const svr = db.data.botHosting.servers.find(s => s.id === entry.serverId);
                 if (svr && svr.apiUrl && svr.apiToken) {
                     await bhCallServer(svr, 'stop', entry).catch(e => console.warn('[BH] Auto-stop failed:', e.message));
                 }
-                _bhAddLog(botId, 'Bot auto-stopped — out of 💎 Gems');
+                _bhAddLog(botId, `Bot auto-stopped — insufficient 💎 Gems for 24h renewal (${dailyRate} 💎)`);
                 db.save(true);
                 if (bot && u && u.id) {
                     bot.sendMessage(u.id,
-                        `⚠️ *Bot Hosting Stopped*\n\nYour bot *${entry.fileName}* was stopped — out of 💎 Gems.\n\nEarn more Gems to restart!`,
+                        `⚠️ *Bot Hosting Stopped*\n\nYour bot *${entry.fileName}* was stopped — need ${dailyRate} 💎 for the next 24h cycle.\n\nTop up Gems to restart!`,
                         { parse_mode: 'Markdown' }
                     ).catch(() => { });
                 }
                 return;
             }
 
-            // Deduct proportional gem for this minute
-            const newGems = Math.max(0, parseFloat((bhGetGems(u) - gpm).toFixed(6)));
-            bhSetGems(u, newGems);
-            entry.gemsUsed = parseFloat(((entry.gemsUsed || 0) + gpm).toFixed(6));
-
-            // Add history entry every 60 ticks (once per hour)
-            if (!entry._tickCount) entry._tickCount = 0;
-            entry._tickCount++;
-            if (entry._tickCount >= 60) {
-                entry._tickCount = 0;
+            if (dailyRate > 0 && u) {
+                const newGems = Math.max(0, parseFloat((bhGetGems(u) - dailyRate).toFixed(4)));
+                bhSetGems(u, newGems);
+                entry.gemsUsed = parseFloat(((entry.gemsUsed || 0) + dailyRate).toFixed(4));
                 if (!u.history) u.history = [];
                 u.history.unshift({
                     type: 'bot_hosting',
-                    amount: -gph,
+                    amount: -dailyRate,
                     currency: 'Gems',
-                    date: Date.now(),
-                    detail: `Bot Hosting — ${entry.fileName} (1hr)`
+                    date: now,
+                    detail: `Bot Hosting — ${entry.fileName} (24h)`
                 });
             }
-
+            entry.nextBillAt = now + 86400000;
+            entry.lastDeductedAt = now;
+            _bhAddLog(botId, `24h hosting cycle renewed (${dailyRate} 💎)`);
             db.save(true);
         } catch (e) { console.error('[BOT HOSTING] Gem tick error:', e.message); }
-    }, 60 * 1000); // Every 1 MINUTE
+    }, 60 * 1000);
 }
 
 function _startLsbGemInterval(botId, userId) {
@@ -15239,24 +15403,17 @@ app.post('/api/bothosting/deploy', (req, res, next) => {
         // Check admin lock
         if (user.bhAdminLocked) { try { fs.unlinkSync(req.file.path); } catch (e) { } return res.json({ success: false, message: 'Bot Hosting is locked by admin for your account.' }); }
 
-        // Require referrals (bypass for admin/adminVerified)
-        const bhReferReq = (db.data.adminSettings && db.data.adminSettings.bhReferReq !== undefined) ? db.data.adminSettings.bhReferReq : 2;
-        const bhAdminId = process.env.ADMIN_ID || (config && config.ADMIN_ID);
+        const bhAdminId = getAdminId();
         const isPrivileged = user.adminVerified === true ||
             user.role === 'admin' || user.role === 'superadmin' ||
             user.role === 'verified' || user.role === 'helper_admin' ||
             (bhAdminId && String(userId) === String(bhAdminId));
-        const refCount = user.referralCount || (Array.isArray(user.referredUsers) ? user.referredUsers.length : 0);
-        if (!isPrivileged && bhReferReq > 0 && refCount < bhReferReq) {
-            try { fs.unlinkSync(req.file.path); } catch (e) { }
-            return res.json({ success: false, message: `You need ${bhReferReq} referrals to use Bot Hosting` });
-        }
 
-        // Check gem balance
-        const gemsRequired = parseFloat((db.data.adminSettings && db.data.adminSettings.bhGemsPerHour) ? db.data.adminSettings.bhGemsPerHour : 1) || 1;
-        if (bhGetGems(user) < gemsRequired) {
+        // Check gem balance for initial 24h cycle
+        const gemsRequired = getBhGemsPerDay();
+        if (gemsRequired > 0 && bhGetGems(user) < gemsRequired) {
             try { fs.unlinkSync(req.file.path); } catch (e) { }
-            return res.json({ success: false, message: 'Insufficient Gems. Need at least 1 💎 Gem.' });
+            return res.json({ success: false, message: `Insufficient Gems. Need at least ${gemsRequired} 💎 for 24h hosting.` });
         }
 
         bhInitData();
@@ -15264,28 +15421,11 @@ app.post('/api/bothosting/deploy', (req, res, next) => {
         if (!server) { try { fs.unlinkSync(req.file.path); } catch (e) { } return res.json({ success: false, message: 'Server not found or unavailable' }); }
         if ((server.botCount || 0) >= (server.maxBots || 10)) { try { fs.unlinkSync(req.file.path); } catch (e) { } return res.json({ success: false, message: 'Server is full. Choose another server.' }); }
 
-        const bhMaxBots = (db.data.adminSettings && db.data.adminSettings.bhMaxBots) ? db.data.adminSettings.bhMaxBots : 3;
-        const bhReferPerBot = (db.data.adminSettings && db.data.adminSettings.bhReferPerBot !== undefined) ? parseInt(db.data.adminSettings.bhReferPerBot) : 2;
-
-        // Dynamic max bots: 1 + floor((referCount - bhReferReq) / bhReferPerBot), capped at bhMaxBots
-        let userMaxBots;
-        if (isPrivileged) {
-            userMaxBots = bhMaxBots;
-        } else if (bhReferPerBot <= 0) {
-            userMaxBots = 1;
-        } else {
-            userMaxBots = Math.min(bhMaxBots, 1 + Math.floor((refCount - bhReferReq) / bhReferPerBot));
-            userMaxBots = Math.max(1, userMaxBots);
-        }
-
+        const bhMaxBots = (db.data.adminSettings && db.data.adminSettings.bhMaxBots !== undefined) ? parseInt(db.data.adminSettings.bhMaxBots) : 3;
         const userBots = Object.values(db.data.botHosting.bots).filter(b => b.userId === String(userId));
-        if (userBots.length >= userMaxBots) {
+        if (!isPrivileged && userBots.length >= bhMaxBots) {
             try { fs.unlinkSync(req.file.path); } catch (e) { }
-            const needed = bhReferReq + ((userBots.length) * bhReferPerBot);
-            const msg = bhReferPerBot > 0
-                ? `Bot limit reached (${userMaxBots}). Refer ${needed - refCount} more friend(s) to unlock another slot!`
-                : `Max ${userMaxBots} bot(s) allowed.`;
-            return res.json({ success: false, message: msg });
+            return res.json({ success: false, message: `Max ${bhMaxBots} bot(s) allowed.` });
         }
 
         const botId = `bot_${userId}_${Date.now()}`;
@@ -15296,7 +15436,7 @@ app.post('/api/bothosting/deploy', (req, res, next) => {
             fileName: req.file.originalname, filePath: req.file.path,
             language, serverId, serverName: server.name, serverType: server.type,
             externalId: null, status: 'deploying', gemsUsed: 0,
-            uploadedAt: Date.now(), startedAt: null, autoRestart,
+            uploadedAt: Date.now(), startedAt: null, nextBillAt: null, autoRestart,
             adminLocked: false, deployError: null
         };
         db.data.botHosting.bots[botId] = botEntry;
@@ -15309,25 +15449,34 @@ app.post('/api/bothosting/deploy', (req, res, next) => {
                 const result = await bhCallServer(server, 'deploy', botEntry, fileBuffer, req.file.originalname);
                 console.log('[BOT HOSTING] Deploy result:', JSON.stringify(result).substring(0, 300));
                 if (result.success) {
+                    const now = Date.now();
                     botEntry.externalId = result.botId || (result.data && (result.data.botId || result.data.id || result.data._id)) || botId;
                     botEntry.deployError = null;
                     server.botCount = (server.botCount || 0) + 1;
 
-                    // External server auto-runs after deploy — mark as running
                     botEntry.status = 'running';
-                    botEntry.startedAt = Date.now();
+                    botEntry.startedAt = now;
+                    botEntry.nextBillAt = now + 86400000;
                     _bhAddLog(botId, `Bot deployed and auto-started (ext ID: ${botEntry.externalId})`);
 
-                    // Deduct first gem immediately before starting hourly interval
-                    const gphDeploy = parseFloat((db.data.adminSettings && db.data.adminSettings.bhGemsPerHour) ? db.data.adminSettings.bhGemsPerHour : 1) || 1;
-                    const userDeploy = await db.getUser(userId);
-                    if (userDeploy && bhGetGems(userDeploy) >= gphDeploy) {
-                        bhSetGems(userDeploy, bhGetGems(userDeploy) - gphDeploy);
-                        botEntry.gemsUsed = parseFloat(gphDeploy.toFixed(4));
-                        db.save(true);
+                    if (gemsRequired > 0) {
+                        const userDeploy = await db.getUser(userId);
+                        if (userDeploy && bhGetGems(userDeploy) >= gemsRequired) {
+                            bhSetGems(userDeploy, bhGetGems(userDeploy) - gemsRequired);
+                            botEntry.gemsUsed = parseFloat(gemsRequired.toFixed(4));
+                            botEntry.lastDeductedAt = now;
+                            if (!userDeploy.history) userDeploy.history = [];
+                            userDeploy.history.unshift({
+                                type: 'bot_hosting',
+                                amount: -gemsRequired,
+                                currency: 'Gems',
+                                date: now,
+                                detail: `Bot Hosting — ${botEntry.fileName} (24h)`
+                            });
+                            db.save(true);
+                        }
                     }
 
-                    // Start gem deduction interval (single call — no duplicate)
                     _startBhGemInterval(botId, userId);
 
                 } else {
@@ -15451,21 +15600,22 @@ app.post('/api/bothosting/restart', async (req, res) => {
 
         const user = await db.getUser(userId);
         if (!user) return res.json({ success: false, message: 'User not found' });
-        const gph = parseFloat((db.data.adminSettings && db.data.adminSettings.bhGemsPerHour) ? db.data.adminSettings.bhGemsPerHour : 1) || 1;
-        if (bhGetGems(user) < gph) return res.json({ success: false, message: `Insufficient Gems! Need ${gph} 💎/hr.` });
+        const dailyRate = getBhGemsPerDay();
+        const now = Date.now();
+        const needsCharge = dailyRate > 0 && (!botEntry.nextBillAt || now >= botEntry.nextBillAt);
+        if (needsCharge && bhGetGems(user) < dailyRate) {
+            return res.json({ success: false, message: `Insufficient Gems! Need ${dailyRate} 💎 / 24h.` });
+        }
 
         const server = db.data.botHosting.servers.find(s => s.id === botEntry.serverId);
         let extError = null;
 
-        // Stop existing gem interval
         if (global._botHostingIntervals && global._botHostingIntervals[botId]) {
             clearInterval(global._botHostingIntervals[botId]);
             delete global._botHostingIntervals[botId];
         }
 
-        // Call external server: try restart via bhCallServer (stop + start fallback inside)
         if (server && server.apiUrl && server.apiToken) {
-            // Try stop then start (most compatible approach via bhCallServer)
             const stopResult = await bhCallServer(server, 'stop', botEntry);
             if (!stopResult.success) console.warn('[BOT HOSTING] Restart/stop failed:', stopResult.error);
             await new Promise(r => setTimeout(r, 1500));
@@ -15476,16 +15626,27 @@ app.post('/api/bothosting/restart', async (req, res) => {
             }
         }
 
-        // Deduct first gem immediately on restart
-        bhSetGems(user, bhGetGems(user) - gph);
-        botEntry.gemsUsed = parseFloat(((botEntry.gemsUsed || 0) + gph).toFixed(4));
+        if (needsCharge) {
+            bhSetGems(user, bhGetGems(user) - dailyRate);
+            botEntry.gemsUsed = parseFloat(((botEntry.gemsUsed || 0) + dailyRate).toFixed(4));
+            botEntry.nextBillAt = now + 86400000;
+            botEntry.lastDeductedAt = now;
+            if (!user.history) user.history = [];
+            user.history.unshift({
+                type: 'bot_hosting',
+                amount: -dailyRate,
+                currency: 'Gems',
+                date: now,
+                detail: `Bot Hosting — ${botEntry.fileName} (24h)`
+            });
+        }
 
         botEntry.status = 'running';
-        botEntry.startedAt = Date.now();
+        botEntry.startedAt = now;
+        botEntry.stoppedReason = null;
         _bhAddLog(botId, 'Bot restarted by user');
         db.save(true);
 
-        // Reset gem interval using shared helper
         _startBhGemInterval(botId, userId);
 
         res.json({ success: true, message: extError ? `Restarted (external: ${extError})` : '🔄 Bot restarted!' });
@@ -15544,23 +15705,9 @@ app.get('/api/bothosting/list', async (req, res) => {
         if (!userId) return res.json({ success: false, message: 'Missing userId' });
         bhInitData();
 
-        const user = await db.getUser(userId);
         const adminSettings = db.data.adminSettings || {};
-        const bhReferReq = adminSettings.bhReferReq !== undefined ? parseInt(adminSettings.bhReferReq) : 2;
-        const bhReferPerBot = adminSettings.bhReferPerBot !== undefined ? parseInt(adminSettings.bhReferPerBot) : 2;
         const bhMaxBots = adminSettings.bhMaxBots !== undefined ? parseInt(adminSettings.bhMaxBots) : 3;
-
-        // Calculate user's max bots
-        const refCount = user ? (user.referralCount || (Array.isArray(user.referredUsers) ? user.referredUsers.length : 0)) : 0;
-        const isPrivileged = user && (user.adminVerified || ['admin', 'superadmin', 'verified', 'helper_admin'].includes(user.role));
-        let userMaxBots;
-        if (isPrivileged) {
-            userMaxBots = bhMaxBots;
-        } else if (bhReferPerBot <= 0) {
-            userMaxBots = 1;
-        } else {
-            userMaxBots = Math.min(bhMaxBots, Math.max(1, 1 + Math.floor((refCount - bhReferReq) / bhReferPerBot)));
-        }
+        const bhGemsPerDay = getBhGemsPerDay();
 
         const bots = Object.values(db.data.botHosting.bots)
             .filter(b => b.userId === String(userId))
@@ -15569,15 +15716,17 @@ app.get('/api/bothosting/list', async (req, res) => {
                 serverName: b.serverName, serverId: b.serverId,
                 status: b.status, gemsUsed: b.gemsUsed || 0,
                 uploadedAt: b.uploadedAt, startedAt: b.startedAt,
+                nextBillAt: b.nextBillAt || null,
+                stoppedReason: b.stoppedReason || null,
                 adminLocked: b.adminLocked || false,
                 deployError: b.deployError || null
             }));
 
         res.json({
             success: true, bots,
-            userMaxBots,
-            bhReferReq, bhReferPerBot, bhMaxBots,
-            refCount
+            userMaxBots: bhMaxBots,
+            bhMaxBots,
+            bhGemsPerDay
         });
     } catch (e) { res.json({ success: false, message: e.message }); }
 });
@@ -15599,10 +15748,13 @@ app.post('/api/bothosting/start', async (req, res) => {
 
         const user = await db.getUser(userId);
         if (!user) return res.json({ success: false, message: 'User not found' });
-        const gemsRequired = parseFloat((db.data.adminSettings && db.data.adminSettings.bhGemsPerHour) ? db.data.adminSettings.bhGemsPerHour : 1) || 1;
-        if (bhGetGems(user) < gemsRequired) return res.json({ success: false, message: `Insufficient Gems! Need ${gemsRequired} 💎/hr.` });
+        const dailyRate = getBhGemsPerDay();
+        const now = Date.now();
+        const needsCharge = dailyRate > 0 && (!botEntry.nextBillAt || now >= botEntry.nextBillAt);
+        if (needsCharge && bhGetGems(user) < dailyRate) {
+            return res.json({ success: false, message: `Insufficient Gems! Need ${dailyRate} 💎 / 24h.` });
+        }
 
-        // Try external server
         const server = db.data.botHosting.servers.find(s => s.id === botEntry.serverId);
         let externalError = null;
         if (server && server.apiUrl && server.apiToken) {
@@ -15614,20 +15766,33 @@ app.post('/api/bothosting/start', async (req, res) => {
         }
 
         botEntry.status = 'running';
-        botEntry.startedAt = Date.now();
+        botEntry.startedAt = now;
+        botEntry.stoppedReason = null;
         _bhAddLog(botId, `Bot started by user`);
 
-        // Deduct first gem immediately on start
-        bhSetGems(user, bhGetGems(user) - gemsRequired);
-        botEntry.gemsUsed = parseFloat(((botEntry.gemsUsed || 0) + gemsRequired).toFixed(4));
+        if (needsCharge) {
+            bhSetGems(user, bhGetGems(user) - dailyRate);
+            botEntry.gemsUsed = parseFloat(((botEntry.gemsUsed || 0) + dailyRate).toFixed(4));
+            botEntry.nextBillAt = now + 86400000;
+            botEntry.lastDeductedAt = now;
+            if (!user.history) user.history = [];
+            user.history.unshift({
+                type: 'bot_hosting',
+                amount: -dailyRate,
+                currency: 'Gems',
+                date: now,
+                detail: `Bot Hosting — ${botEntry.fileName} (24h)`
+            });
+        }
         db.save(true);
 
-        // Hourly gem deduction using shared helper
         _startBhGemInterval(botId, userId);
 
         res.json({
             success: true,
-            message: externalError ? `Bot started (external server issue: ${externalError})` : `Bot started! 💎 ${gemsRequired}/hr deducted.`
+            message: externalError
+                ? `Bot started (external server issue: ${externalError})`
+                : (needsCharge ? `Bot started! 💎 ${dailyRate} deducted for 24h.` : 'Bot resumed (active 24h pass)!')
         });
     } catch (e) {
         console.error('[BOT HOSTING] Start error:', e.message);
@@ -15769,28 +15934,43 @@ app.post('/api/admin/bothosting/start/:id', async (req, res) => {
     const b = db.data.botHosting.bots[req.params.id];
     if (!b) return res.json({ success: false, message: 'Bot not found' });
 
-    // Check if user has sufficient gems before starting
     const user = await db.getUser(b.userId);
-    const gemsRequired = parseFloat((db.data.adminSettings && db.data.adminSettings.bhGemsPerHour) ? db.data.adminSettings.bhGemsPerHour : 1) || 1;
+    const dailyRate = getBhGemsPerDay();
 
     if (!user) return res.json({ success: false, message: 'User not found' });
-    if (bhGetGems(user) < gemsRequired) {
-        return res.json({ success: false, message: `Insufficient Gems! User needs ${gemsRequired} 💎/hr.` });
+    const now = Date.now();
+    const needsCharge = dailyRate > 0 && (!b.nextBillAt || now >= b.nextBillAt);
+    if (needsCharge && bhGetGems(user) < dailyRate) {
+        return res.json({ success: false, message: `Insufficient Gems! User needs ${dailyRate} 💎 / 24h.` });
     }
 
     const server = db.data.botHosting.servers.find(s => s.id === b.serverId);
     if (server && server.apiUrl && server.apiToken) await bhCallServer(server, 'start', b).catch(() => { });
 
-    // Deduct gems immediately on start
-    bhSetGems(user, bhGetGems(user) - gemsRequired);
-    b.gemsUsed = parseFloat(((b.gemsUsed || 0) + gemsRequired).toFixed(4));
+    if (needsCharge) {
+        bhSetGems(user, bhGetGems(user) - dailyRate);
+        b.gemsUsed = parseFloat(((b.gemsUsed || 0) + dailyRate).toFixed(4));
+        b.nextBillAt = now + 86400000;
+        b.lastDeductedAt = now;
+        if (!user.history) user.history = [];
+        user.history.unshift({
+            type: 'bot_hosting',
+            amount: -dailyRate,
+            currency: 'Gems',
+            date: now,
+            detail: `Bot Hosting — ${b.fileName} (24h)`
+        });
+    }
 
-    b.status = 'running'; b.startedAt = b.startedAt || Date.now(); b.adminLocked = false;
+    b.status = 'running'; b.startedAt = b.startedAt || now; b.adminLocked = false; b.stoppedReason = null;
 
-    // Start gem deduction interval
     _startBhGemInterval(b.id, b.userId);
 
-    db.save(true); res.json({ success: true, message: `Bot started! 💎 ${gemsRequired}/hr deducted from user.` });
+    db.save(true);
+    res.json({
+        success: true,
+        message: needsCharge ? `Bot started! 💎 ${dailyRate} / 24h deducted from user.` : 'Bot started (active 24h pass)!'
+    });
 });
 
 app.post('/api/admin/bothosting/stop/:id', async (req, res) => {
@@ -16881,8 +17061,7 @@ app.get('/api/health', (req, res) => {
     res.status(200).json({ success: true, ok: true, status: 'healthy', uptime: Math.round(process.uptime()) });
 });
 
-// Number Checker — Auto global ITU-T validation, operator/carrier, line type, flag & 1 Gem deduction per check
-const NUMBER_CHECK_GEM_COST = 1;
+// Number Checker — Auto global ITU-T validation, operator/carrier, line type, flag & dynamic cost deduction
 async function handleNumberCheck(req, res) {
     try {
         const userId = req.headers['x-user-id'] || req.body?.userId;
@@ -16900,15 +17079,45 @@ async function handleNumberCheck(req, res) {
             return res.status(401).json({ success: false, message: 'User account not found.' });
         }
 
+        const costs = (db.data && db.data.settings && db.data.settings.costs) || {};
+        const rawCost = costs.numberChecker !== undefined ? parseFloat(costs.numberChecker) : 1;
+        const checkCost = isNaN(rawCost) ? 1 : Math.max(0, rawCost);
+        const checkCurrencyRaw = String(costs.numberCheckerCurrency || 'Gems');
+        const checkCurrency = checkCurrencyRaw.toLowerCase();
+        const isFree = checkCurrency === 'free' || checkCost <= 0;
+
+        const currentTokens = db.getTokenBalance ? db.getTokenBalance(user) : parseFloat(user.tokens || 0);
         const currentGems = parseFloat(
             user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems !== undefined ? user.Gems : (user.gems || 0))
-        );
-        if (isNaN(currentGems) || currentGems < NUMBER_CHECK_GEM_COST) {
-            return res.status(400).json({
-                success: false,
-                insufficientBalance: true,
-                message: `Insufficient Gems! Need ${NUMBER_CHECK_GEM_COST} 💎 per number check.`
-            });
+        ) || 0;
+        const currentUsd = parseFloat(user.usd || 0) || 0;
+
+        if (!isFree) {
+            if (checkCurrency === 'token' || checkCurrency === 'tokens') {
+                if (currentTokens < checkCost) {
+                    return res.status(400).json({
+                        success: false,
+                        insufficientBalance: true,
+                        message: `Insufficient Tokens! Need ${checkCost} TC per number check.`
+                    });
+                }
+            } else if (checkCurrency === 'usd') {
+                if (currentUsd < checkCost) {
+                    return res.status(400).json({
+                        success: false,
+                        insufficientBalance: true,
+                        message: `Insufficient USD! Need $${checkCost} per number check.`
+                    });
+                }
+            } else {
+                if (currentGems < checkCost) {
+                    return res.status(400).json({
+                        success: false,
+                        insufficientBalance: true,
+                        message: `Insufficient Gems! Need ${checkCost} 💎 per number check.`
+                    });
+                }
+            }
         }
 
         const result = inspectPhoneNumber(phoneNumber, 'AUTO');
@@ -16916,35 +17125,57 @@ async function handleNumberCheck(req, res) {
             return res.status(400).json(result);
         }
 
-        const nextGems = Number((currentGems - NUMBER_CHECK_GEM_COST).toFixed(4));
-        user.Gems = nextGems;
-        user.balance_Gems = nextGems;
-        user.gems = nextGems;
+        let nextTokens = currentTokens;
+        let nextGems = currentGems;
+        let nextUsd = currentUsd;
+        let rewardText = 'Free';
+
+        if (!isFree) {
+            if (checkCurrency === 'token' || checkCurrency === 'tokens') {
+                nextTokens = Number((currentTokens - checkCost).toFixed(4));
+                if (db.setTokenBalance) db.setTokenBalance(user, nextTokens);
+                else user.tokens = nextTokens;
+                rewardText = `-${checkCost} TC`;
+            } else if (checkCurrency === 'usd') {
+                nextUsd = Number((currentUsd - checkCost).toFixed(4));
+                user.usd = nextUsd;
+                rewardText = `-$${checkCost}`;
+            } else {
+                nextGems = Number((currentGems - checkCost).toFixed(4));
+                user.Gems = nextGems;
+                user.balance_Gems = nextGems;
+                user.gems = nextGems;
+                rewardText = `-${checkCost} 💎`;
+            }
+        }
+
         if (!Array.isArray(user.history)) user.history = [];
         user.history.unshift({
             type: 'number_check',
-            amount: NUMBER_CHECK_GEM_COST,
-            reward: `-${NUMBER_CHECK_GEM_COST} 💎`,
-            desc: `Number check: ${result.formats?.e164 || result.input}`,
+            amount: isFree ? 0 : checkCost,
+            currency: isFree ? 'free' : checkCurrencyRaw,
+            reward: rewardText,
+            desc: `Number check: ${result.formats?.international || result.formats?.e164 || result.input}`,
             date: new Date().toISOString()
         });
         if (user.history.length > 200) user.history = user.history.slice(0, 200);
         if (db.updateUser) await db.updateUser(user);
         else db.save(true);
 
-        const tokBal = db.getTokenBalance ? db.getTokenBalance(user) : parseFloat(user.tokens || 0);
-        result.costCharged = NUMBER_CHECK_GEM_COST;
-        result.costCurrency = 'gems';
+        const finalTok = db.getTokenBalance ? db.getTokenBalance(user) : nextTokens;
+        result.costCharged = isFree ? 0 : checkCost;
+        result.costCurrency = isFree ? 'free' : checkCurrencyRaw;
         result.balance = {
-            tokens: tokBal,
+            tokens: finalTok,
             gems: nextGems,
             Gems: nextGems,
             balance_Gems: nextGems,
-            usd: parseFloat(user.usd || 0)
+            usd: nextUsd
         };
         return res.json(result);
     } catch (err) {
         console.error('[NUMBER CHECK ERROR]', err);
+        if (db.logError) db.logError('error', `Number check failure: ${err.message}`);
         return res.status(500).json({ success: false, message: 'Failed to inspect phone number.' });
     }
 }
