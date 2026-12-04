@@ -2965,32 +2965,42 @@ class Database {
     
     // ===== BAN CACHE METHODS =====
     isBanned(userId) {
-        // Check in-memory cache first
-        const cached = this._bannedCache.get(String(userId));
-        if (cached !== undefined) {
-            return cached; // Return cached value
+        if (userId === undefined || userId === null || userId === '') return false;
+        const uid = String(userId).trim();
+        const user = this.data?.users?.[uid];
+        if (!user) {
+            this._bannedCache.set(uid, false);
+            return false;
         }
-        
-        // If cache is stale, refresh it
-        const now = Date.now();
-        if (now - this._banCacheTime > this._BAN_CACHE_TTL) {
-            this._refreshBanCache();
+        if ((user.banned === true || user.blocked === true) && user.banExpiresAt && Date.now() > Number(user.banExpiresAt)) {
+            user.banned = false;
+            user.blocked = false;
+            user.status = 'active';
+            delete user.banExpiresAt;
+            delete user.banReason;
+            user.bannedAt = null;
+            this._bannedCache.set(uid, false);
+            try { this.updateUser(user); this.save(); } catch (e) {}
+            return false;
         }
-        
-        // Check database
-        const user = this.getUser(userId);
-        const isBanned = user && (user.banned === true || user.blocked === true);
-        
-        // Cache the result
-        this._bannedCache.set(String(userId), isBanned);
+        const isBanned = user.banned === true || user.blocked === true;
+        this._bannedCache.set(uid, isBanned);
         return isBanned;
     }
 
     _refreshBanCache() {
-        // Rebuild ban cache from current data
         this._bannedCache.clear();
         const users = this.data.users || {};
         for (const [userId, user] of Object.entries(users)) {
+            if (!user) continue;
+            if ((user.banned === true || user.blocked === true) && user.banExpiresAt && Date.now() > Number(user.banExpiresAt)) {
+                user.banned = false;
+                user.blocked = false;
+                user.status = 'active';
+                delete user.banExpiresAt;
+                delete user.banReason;
+                continue;
+            }
             if (user.banned === true || user.blocked === true) {
                 this._bannedCache.set(userId, true);
             }
@@ -2999,20 +3009,37 @@ class Database {
         console.log(`[BAN CACHE] Refreshed - ${this._bannedCache.size} banned users cached`);
     }
 
-    setBanned(userId, banned = true) {
-        const user = this.getUser(userId);
+    setBanned(userId, banned = true, options = {}) {
+        const uid = String(userId).trim();
+        if (!uid) return false;
+        const user = this.getUser(uid);
         if (!user) return false;
-        
-        user.banned = banned;
-        user.bannedAt = banned ? new Date().toISOString() : null;
+
+        const flag = Boolean(banned);
+        user.banned = flag;
+        user.blocked = flag;
+        user.status = flag ? 'banned' : 'active';
+        if (flag) {
+            user.bannedAt = new Date().toISOString();
+            user.banReason = options.reason ? String(options.reason).trim().slice(0, 200) : (user.banReason || 'Violation of platform rules');
+            const hrs = Number(options.durationHours || 0);
+            if (Number.isFinite(hrs) && hrs > 0) {
+                user.banExpiresAt = Date.now() + hrs * 60 * 60 * 1000;
+            } else {
+                delete user.banExpiresAt;
+            }
+        } else {
+            user.bannedAt = null;
+            delete user.banReason;
+            delete user.banExpiresAt;
+        }
         this.updateUser(user);
-        
-        // Invalidate cache
-        this._bannedCache.set(String(userId), banned);
-        this._banCacheTime = 0; // Mark cache as stale to force refresh
-        this.save();
-        
-        console.log(`[BAN UPDATE] User ${userId} ban status set to: ${banned}`);
+
+        this._bannedCache.set(uid, flag);
+        this._banCacheTime = Date.now();
+        this.save(true);
+
+        console.log(`[BAN UPDATE] User ${uid} ban status set to: ${flag}`);
         return true;
     }
 

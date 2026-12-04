@@ -20,22 +20,10 @@ const tiktokDownloader = { getInfo: async () => ({ error: 'Feature disabled' }),
 const facebookDownloader = { getInfo: async () => ({ error: 'Feature disabled' }), download: async () => ({ error: 'Feature disabled' }) };
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 const PORT = 3000;
 
-// CORS middleware - allow all origins for Telegram Mini App
-app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-User-Id, x-user-id, x-admin-token, X-Admin-Token');
-
-    if (req.method === 'OPTIONS') {
-        res.sendStatus(200);
-    } else {
-        next();
-    }
-});
-
-// Body parser — single registration with generous limit (overridden to 50mb below after static)
 const db = require('../db');
 const config = require('../config');
 
@@ -94,6 +82,50 @@ function syncUserAdminRole(user) {
         changed = true;
     }
     return changed;
+}
+
+function isAdminUserId(userId) {
+    if (userId === undefined || userId === null) return false;
+    const uid = String(userId).trim();
+    const currentAdminId = String(getAdminId() || '').trim();
+    return Boolean(uid && currentAdminId && uid === currentAdminId);
+}
+
+function isUnlimitedAdminUser(userOrId) {
+    if (!userOrId) return false;
+    const uid = typeof userOrId === 'object'
+        ? String(userOrId.id !== undefined && userOrId.id !== null ? userOrId.id : (userOrId.userId || '')).trim()
+        : String(userOrId).trim();
+    const currentAdminId = String(getAdminId() || '').trim();
+    if (currentAdminId) {
+        return Boolean(uid && uid === currentAdminId);
+    }
+    if (typeof userOrId === 'object') {
+        return userOrId.role === 'admin' || userOrId.role === 'superadmin';
+    }
+    return false;
+}
+
+function sanitizePublicUserName(user) {
+    if (!user || typeof user !== 'object') return 'Member';
+    const raw = String(user.firstName || user.first_name || '').replace(/@+/g, '').trim();
+    return raw || 'Member';
+}
+
+function maskHistoryEntrySender(item) {
+    if (!item || typeof item !== 'object') return item;
+    if (String(item.type || '').toLowerCase() === 'transfer_in') {
+        const rawSender = String(item.fromUser || item.from || '').trim();
+        if (item.isAdminSender || /^admin$/i.test(rawSender) || isAdminUserId(rawSender)) {
+            return {
+                ...item,
+                from: 'Admin',
+                fromUser: 'Admin',
+                isAdminSender: true
+            };
+        }
+    }
+    return item;
 }
 
 let bot = null;
@@ -316,28 +348,415 @@ app.get('/api/version', (req, res) => {
 });
 
 
-// Request counter middleware
+// ---------------- SECURITY SHIELD, ANTI-CLONE & FIREWALL ----------------
+const DEFAULT_SECURITY_SHIELD = {
+    blockClonerBots: true,
+    originLock: true,
+    frameProtection: true,
+    rateLimitEnabled: true,
+    rateLimitMax: 150,
+    autoBanAttackers: true,
+    domainLock: true,
+    antiDevTools: true,
+    devtoolsTrap: false,
+    allowedDomains: []
+};
+
+function getSecurityShieldConfig() {
+    if (!db.data) db.data = {};
+    if (!db.data.adminSettings) db.data.adminSettings = {};
+    if (!db.data.adminSettings.securityShield || typeof db.data.adminSettings.securityShield !== 'object') {
+        db.data.adminSettings.securityShield = { ...DEFAULT_SECURITY_SHIELD };
+    }
+    const s = db.data.adminSettings.securityShield;
+    return {
+        blockClonerBots: s.blockClonerBots !== false,
+        originLock: s.originLock !== false,
+        frameProtection: s.frameProtection !== false,
+        rateLimitEnabled: s.rateLimitEnabled !== false,
+        rateLimitMax: Math.max(20, Math.min(2000, Number(s.rateLimitMax) || 150)),
+        autoBanAttackers: s.autoBanAttackers !== false,
+        domainLock: s.domainLock !== false,
+        antiDevTools: s.antiDevTools !== false,
+        devtoolsTrap: s.devtoolsTrap === true,
+        allowedDomains: Array.isArray(s.allowedDomains) ? s.allowedDomains.map(d => String(d).trim().toLowerCase()).filter(Boolean) : []
+    };
+}
+
+function getSecurityStore() {
+    if (!db.data) db.data = {};
+    if (!db.data.securityMetrics || typeof db.data.securityMetrics !== 'object') {
+        db.data.securityMetrics = {
+            blockedBots: 0,
+            blockedProbes: 0,
+            blockedOrigins: 0,
+            rateLimited: 0,
+            autoBanned: 0,
+            recentThreats: []
+        };
+    }
+    if (!Array.isArray(db.data.securityMetrics.recentThreats)) {
+        db.data.securityMetrics.recentThreats = [];
+    }
+    return db.data.securityMetrics;
+}
+
+const net = require('net');
+
+function getClientIp(req) {
+    const cf = req.headers['cf-connecting-ip'];
+    const xri = req.headers['x-real-ip'];
+    const xff = req.headers['x-forwarded-for'];
+    const raw = (typeof cf === 'string' && cf.trim())
+        || (typeof xri === 'string' && xri.trim())
+        || (typeof xff === 'string' && xff.split(',')[0].trim())
+        || req.ip
+        || req.socket?.remoteAddress
+        || 'unknown';
+    return String(raw).replace(/^::ffff:/, '').trim();
+}
+
+function isLoopbackIp(ip) {
+    const clean = String(ip || '').replace(/^::ffff:/, '').trim().toLowerCase();
+    return clean === '127.0.0.1' || clean === '::1' || clean === 'localhost' || clean === '127.0.0.0/8';
+}
+
+function ipv4ToInt(ip) {
+    const parts = String(ip || '').split('.');
+    if (parts.length !== 4) return null;
+    let out = 0;
+    for (const p of parts) {
+        if (!/^\d{1,3}$/.test(p)) return null;
+        const n = Number(p);
+        if (n < 0 || n > 255) return null;
+        out = ((out << 8) | n) >>> 0;
+    }
+    return out;
+}
+
+function normalizeIpOrCidrRule(rawInput) {
+    let s = String(rawInput || '').replace(/^::ffff:/, '').trim();
+    if (!s) return null;
+    // Wildcard e.g. 198.51.100.* -> 198.51.100.0/24
+    const wcMatch = s.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\*$/);
+    if (wcMatch && net.isIPv4(`${wcMatch[1]}.0`)) {
+        s = `${wcMatch[1]}.0/24`;
+    }
+    if (net.isIP(s)) return s;
+    const cidrMatch = s.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\/(\d{1,2})$/);
+    if (cidrMatch && net.isIPv4(cidrMatch[1])) {
+        const prefix = Number(cidrMatch[2]);
+        if (prefix >= 8 && prefix <= 32) {
+            return `${cidrMatch[1]}/${prefix}`;
+        }
+    }
+    return null;
+}
+
+function isRuleMatchingIp(ip, rule) {
+    if (!ip || !rule) return false;
+    if (ip === rule) return true;
+    const cidr = String(rule).match(/^(\d+\.\d+\.\d+\.\d+)\/(\d{1,2})$/);
+    if (cidr && net.isIPv4(ip)) {
+        const ipInt = ipv4ToInt(ip);
+        const netInt = ipv4ToInt(cidr[1]);
+        const prefix = Number(cidr[2]);
+        if (ipInt !== null && netInt !== null && prefix >= 0 && prefix <= 32) {
+            const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+            return (ipInt & mask) === (netInt & mask);
+        }
+    }
+    return false;
+}
+
+function pruneExpiredIpBans() {
+    if (!db.data) return;
+    if (!Array.isArray(db.data.bannedIps)) db.data.bannedIps = [];
+    if (!db.data.bannedIpDetails || typeof db.data.bannedIpDetails !== 'object') {
+        db.data.bannedIpDetails = {};
+    }
+    const now = Date.now();
+    let changed = false;
+    db.data.bannedIps = db.data.bannedIps.filter((rule) => {
+        const meta = db.data.bannedIpDetails[rule];
+        if (meta && meta.expiresAt && now > Number(meta.expiresAt)) {
+            delete db.data.bannedIpDetails[rule];
+            changed = true;
+            return false;
+        }
+        return true;
+    });
+    if (changed) {
+        try { if (typeof db.save === 'function') db.save(false); } catch (e) {}
+    }
+}
+
+function isIpBannedByFirewall(ip) {
+    if (!ip || isLoopbackIp(ip) || ip === 'unknown') return null;
+    pruneExpiredIpBans();
+    const list = Array.isArray(db.data?.bannedIps) ? db.data.bannedIps : [];
+    for (const rule of list) {
+        if (isRuleMatchingIp(ip, rule)) {
+            return {
+                rule,
+                meta: db.data?.bannedIpDetails?.[rule] || { ip: rule, reason: 'Blocked by Security Firewall', expiresAt: null }
+            };
+        }
+    }
+    return null;
+}
+
+function banIpRule(rawRule, opts = {}) {
+    const norm = normalizeIpOrCidrRule(rawRule);
+    if (!norm || isLoopbackIp(norm)) return null;
+    if (!Array.isArray(db.data.bannedIps)) db.data.bannedIps = [];
+    if (!db.data.bannedIpDetails || typeof db.data.bannedIpDetails !== 'object') db.data.bannedIpDetails = {};
+    if (!db.data.bannedIps.includes(norm)) {
+        db.data.bannedIps.push(norm);
+    }
+    const hrs = Number(opts.durationHours || 0);
+    db.data.bannedIpDetails[norm] = {
+        ip: norm,
+        reason: opts.reason ? String(opts.reason).trim().slice(0, 200) : 'Blocked by Admin Firewall',
+        bannedAt: new Date().toISOString(),
+        expiresAt: Number.isFinite(hrs) && hrs > 0 ? Date.now() + hrs * 3600 * 1000 : null
+    };
+    try { if (typeof db.save === 'function') db.save(true); } catch (e) {}
+    return norm;
+}
+
+function unbanIpRule(rawRule) {
+    const rawTrim = String(rawRule || '').replace(/^::ffff:/, '').trim();
+    const norm = normalizeIpOrCidrRule(rawTrim) || rawTrim;
+    if (!Array.isArray(db.data.bannedIps)) db.data.bannedIps = [];
+    if (!db.data.bannedIpDetails || typeof db.data.bannedIpDetails !== 'object') db.data.bannedIpDetails = {};
+    const before = db.data.bannedIps.length;
+    db.data.bannedIps = db.data.bannedIps.filter(i => i !== norm && i !== rawTrim);
+    delete db.data.bannedIpDetails[norm];
+    delete db.data.bannedIpDetails[rawTrim];
+    _ipStrikeMap.delete(norm);
+    _ipStrikeMap.delete(rawTrim);
+    try { if (typeof db.save === 'function') db.save(true); } catch (e) {}
+    return { removed: before !== db.data.bannedIps.length, rule: norm };
+}
+
+const _ipStrikeMap = new Map();
+const _rateWindowMap = new Map();
+const _adminAuthWindowMap = new Map();
+
+function recordSecurityThreat(type, ip, pathStr, detail = '', triggerAutoBan = true) {
+    const store = getSecurityStore();
+    if (type === 'CLONER_UA') store.blockedBots = (store.blockedBots || 0) + 1;
+    else if (type === 'SENSITIVE_PROBE') store.blockedProbes = (store.blockedProbes || 0) + 1;
+    else if (type === 'ORIGIN_THEFT') store.blockedOrigins = (store.blockedOrigins || 0) + 1;
+    else if (type === 'RATE_LIMIT' || type === 'AUTH_BRUTE_FORCE') store.rateLimited = (store.rateLimited || 0) + 1;
+
+    store.recentThreats.unshift({
+        id: crypto.randomBytes(4).toString('hex'),
+        time: new Date().toISOString(),
+        type,
+        ip,
+        path: String(pathStr || '/').slice(0, 140),
+        detail: String(detail || '').slice(0, 160)
+    });
+    if (store.recentThreats.length > 80) {
+        store.recentThreats = store.recentThreats.slice(0, 80);
+    }
+
+    const cfg = getSecurityShieldConfig();
+    if (triggerAutoBan && cfg.autoBanAttackers && ip && !isLoopbackIp(ip) && ip !== 'unknown') {
+        const now = Date.now();
+        const prev = _ipStrikeMap.get(ip) || { count: 0, resetAt: now + 10 * 60 * 1000 };
+        if (now > prev.resetAt) {
+            prev.count = 0;
+            prev.resetAt = now + 10 * 60 * 1000;
+        }
+        prev.count += 1;
+        _ipStrikeMap.set(ip, prev);
+        if (prev.count >= 5) {
+            const alreadyBanned = Array.isArray(db.data?.bannedIps) && db.data.bannedIps.includes(ip);
+            if (!alreadyBanned && banIpRule(ip, { reason: `Auto-banned after ${prev.count} ${type} violations` })) {
+                store.autoBanned = (store.autoBanned || 0) + 1;
+                store.recentThreats.unshift({
+                    id: crypto.randomBytes(4).toString('hex'),
+                    time: new Date().toISOString(),
+                    type: 'AUTO_BANNED_IP',
+                    ip,
+                    path: String(pathStr || '/').slice(0, 140),
+                    detail: `Auto-banned after ${prev.count} suspicious attempts`
+                });
+                if (store.recentThreats.length > 80) store.recentThreats = store.recentThreats.slice(0, 80);
+            }
+        }
+    }
+    try { if (typeof db.save === 'function') db.save(false); } catch (e) {}
+}
+
+function getAllowedHostSet(req) {
+    const hosts = new Set(['localhost', '127.0.0.1']);
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().split(':')[0].toLowerCase();
+    if (reqHost) hosts.add(reqHost);
+
+    const urls = [
+        db.data?.apiKeys?.miniAppUrl,
+        db.data?.settings?.miniAppUrl,
+        config?.PUBLIC_URL,
+        config?.MINI_APP_URL,
+        process.env.PUBLIC_URL
+    ];
+    for (const u of urls) {
+        if (!u) continue;
+        try {
+            const parsed = new URL(String(u).trim());
+            if (parsed.hostname) hosts.add(parsed.hostname.toLowerCase());
+        } catch {}
+    }
+    const shield = getSecurityShieldConfig();
+    for (const d of shield.allowedDomains) {
+        const clean = d.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0].trim().toLowerCase();
+        if (clean) hosts.add(clean);
+    }
+    return hosts;
+}
+
+function isOriginAllowedByShield(origin, req) {
+    if (!origin || origin === 'null') return true;
+    try {
+        const u = new URL(origin);
+        const h = u.hostname.toLowerCase();
+        const allowed = getAllowedHostSet(req);
+        if (allowed.has(h)) return true;
+        if (h === 'telegram.org' || h.endsWith('.telegram.org') || h === 't.me' || h.endsWith('.t.me')) return true;
+        if (h.endsWith('.run.app') || h.endsWith('.usercontent.goog')) return true;
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+const CLONER_UA_RE = /(httrack|webcopier|teleport(\s+pro)?|sitesucker|offline\s*explorer|webzip|cyotek|blackwidow|archive\.org_bot|wget\/|libwww-perl|python-urllib|scrapy|aiohttp|sqlmap|nikto|gobuster|dirbuster|nuclei|masscan|zgrab|winhttrack|pagegrabber|getleft|webreaper)/i;
+const SENSITIVE_PROBE_RE = /^\/(\.env(\.|$)|\.git(\/|$)|\.htaccess|\.htpasswd|package(-lock)?\.json$|config\.js$|db\.js$|bot\.js$|server\.js$|database(\/|$)|wp-admin|wp-login\.php|xmlrpc\.php)|(\.(sql|bak|old|orig|swp|map)$)|(\.\.(\/|\\))/i;
+
+// Request counter & Anti-Clone Security Firewall
 app.use((req, res, next) => {
     totalCallbacks++;
-    next();
-});
+    const reqPath = req.path || '/';
+    const ip = getClientIp(req);
+    const ua = String(req.headers['user-agent'] || '');
+    const shield = getSecurityShieldConfig();
 
-// CORS middleware - allows Netlify frontend to call API directly
-app.use((req, res, next) => {
-    const allowedOrigins = ['https://autosverifybot-production.up.railway.app/'];
+    // Security response headers
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=()');
+    if (shield.frameProtection) {
+        res.setHeader(
+            'Content-Security-Policy',
+            "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://t.me https://*.run.app https://*.google.com https://*.usercontent.goog;"
+        );
+    }
+
+    // 1. Always block sensitive file/source/env/config probes
+    if (SENSITIVE_PROBE_RE.test(req.originalUrl || reqPath)) {
+        recordSecurityThreat('SENSITIVE_PROBE', ip, reqPath, `Blocked probe UA=${ua.slice(0, 60)}`);
+        return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    // 2. Active IP / CIDR Blacklist enforcement (never lock out localhost or valid Admin session)
+    const isHealth = reqPath === '/health' || reqPath === '/api/health';
+    const ipHit = !isHealth ? isIpBannedByFirewall(ip) : null;
+    if (ipHit) {
+        const admTok = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+        if (!verifyAdminToken(admTok) && !reqPath.startsWith('/api/admin/')) {
+            if (reqPath.startsWith('/api/')) {
+                return res.status(403).json({
+                    success: false,
+                    ipBanned: true,
+                    message: `Your IP (${ip}) is blocked: ${ipHit.meta?.reason || 'Blocked by Security Firewall.'}`
+                });
+            }
+            const safeReason = String(ipHit.meta?.reason || 'Blocked by Security Firewall').replace(/[<>&"]/g, '');
+            return res.status(403).type('html').send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Blocked</title></head><body style="margin:0;min-height:100vh;background:#07080d;color:#f8fafc;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;text-align:center;padding:24px;"><div style="max-width:380px;background:#11131f;border:1px solid rgba(239,68,68,0.35);border-radius:20px;padding:28px;"><div style="font-size:36px;margin-bottom:10px;">🚫</div><h2 style="margin:0 0 8px;font-size:20px;">IP Access Blocked</h2><p style="margin:0;color:#94a3b8;font-size:13px;line-height:1.5;">${safeReason}</p></div></body></html>`);
+        }
+    }
+
+    // 3. Block known website cloners, offline copiers & vulnerability scanners
+    const isExternalCurl = !isLoopbackIp(ip) && !isHealth && /^curl\//i.test(ua);
+    if (shield.blockClonerBots && (CLONER_UA_RE.test(ua) || isExternalCurl)) {
+        recordSecurityThreat('CLONER_UA', ip, reqPath, `Blocked tool UA=${ua.slice(0, 80)}`);
+        return res.status(403).json({ success: false, message: 'Automated cloning & scraping tools are blocked.' });
+    }
+
+    // 4. Sliding-window per-IP rate limiting (only rate-limit API routes, exempt static assets, SSE, and unproxied local checks)
+    const isDirectLocal = isLoopbackIp(ip) && !req.headers['x-forwarded-for'] && !req.headers['cf-connecting-ip'];
+    const isRateExemptApi = !reqPath.startsWith('/api/')
+        || isHealth
+        || isDirectLocal
+        || reqPath.startsWith('/api/version')
+        || reqPath.startsWith('/api/live/')
+        || reqPath === '/api/security/client-policy';
+    if (shield.rateLimitEnabled && !isRateExemptApi) {
+        const now = Date.now();
+        const win = _rateWindowMap.get(ip) || { count: 0, resetAt: now + 60 * 1000 };
+        if (now > win.resetAt) {
+            win.count = 0;
+            win.resetAt = now + 60 * 1000;
+        }
+        win.count += 1;
+        _rateWindowMap.set(ip, win);
+        if (win.count > shield.rateLimitMax) {
+            const admTok = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+            if (!verifyAdminToken(admTok)) {
+                if (win.count === shield.rateLimitMax + 1) {
+                    recordSecurityThreat('RATE_LIMIT', ip, reqPath, `Exceeded ${shield.rateLimitMax} req/min`, false);
+                }
+                return res.status(429).json({ success: false, message: 'Too many requests. Rate limit triggered.' });
+            }
+        }
+    }
+
+    // 5. Origin-Locked CORS & Cross-Site Clone API Protection
     const origin = req.headers.origin;
-    if (allowedOrigins.includes(origin)) {
+    const isOriginOk = !shield.originLock || isOriginAllowedByShield(origin, req);
+    if (origin && !isOriginOk && reqPath.startsWith('/api/')) {
+        recordSecurityThreat('ORIGIN_THEFT', ip, reqPath, `Blocked external clone origin: ${origin}`);
+        return res.status(403).json({ success: false, message: 'Unauthorized origin blocked by Anti-Clone Shield.' });
+    }
+
+    if (origin && isOriginOk) {
         res.setHeader('Access-Control-Allow-Origin', origin);
-    } else {
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+    } else if (!shield.originLock && !reqPath.startsWith('/api/admin/')) {
         res.setHeader('Access-Control-Allow-Origin', '*');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-User-Id, x-user-id, x-admin-token, X-Admin-Token, X-Telegram-Init-Data, x-telegram-init-data');
+
     if (req.method === 'OPTIONS') {
         return res.sendStatus(200);
     }
     next();
+});
+
+// Block website cloners via robots.txt
+app.get('/robots.txt', (req, res) => {
+    res.type('text/plain');
+    res.send([
+        'User-agent: HTTrack',
+        'Disallow: /',
+        'User-agent: WebCopier',
+        'Disallow: /',
+        'User-agent: Teleport',
+        'Disallow: /',
+        'User-agent: SiteSucker',
+        'Disallow: /',
+        'User-agent: Offline Explorer',
+        'Disallow: /',
+        'User-agent: *',
+        'Disallow: /admin',
+        'Disallow: /api/'
+    ].join('\n'));
 });
 
 // Additional middleware to block invalid userId early
@@ -361,24 +780,57 @@ app.use((req, res, next) => {
     next();
 });
 
-// Serve Static Files (HTML, CSS, JS)
-app.use(express.static(path.join(__dirname, '..', 'web')));
+// Serve Static Files (HTML, CSS, JS) with dotfiles ignored
+app.use(express.static(path.join(__dirname, '..', 'web'), { dotfiles: 'ignore' }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+// Global User-ID Ban Enforcement Middleware (runs after body parsing)
+app.use('/api', (req, res, next) => {
+    const p = req.path || '/';
+    if (p.startsWith('/admin') || p === '/health' || p === '/version' || p.startsWith('/security/')) {
+        return next();
+    }
+    // Allow read-only GET /api/user/:id so frontend receives banned state + reason cleanly
+    if (req.method === 'GET' && /^\/user\/[^/]+$/.test(p)) {
+        return next();
+    }
+    const candidateUid = req.body?.userId || req.query?.userId || req.headers['x-user-id']
+        || (p.match(/^\/user\/([^/]+)/)?.[1]);
+    if (!candidateUid || !isValidUserId(candidateUid)) {
+        return next();
+    }
+    const uid = String(candidateUid).trim();
+    if (typeof db.isBanned === 'function' && db.isBanned(uid)) {
+        const u = db.data?.users?.[uid];
+        const reason = u?.banReason || 'Your account has been banned by an administrator.';
+        return res.status(403).json({
+            success: false,
+            banned: true,
+            banReason: reason,
+            banExpiresAt: u?.banExpiresAt || null,
+            message: `Account banned: ${reason}`
+        });
+    }
+    next();
+});
 
 // ROUTES
 // 1. User Panel (Default)
 
 app.get('/dashboard', (req, res) => {
+    res.set('Cache-Control', 'no-store');
     res.sendFile(path.join(__dirname, '..', 'web', 'index.html'));
 });
 
 app.get('/user', (req, res) => {
+    res.set('Cache-Control', 'no-store');
     res.sendFile(path.join(__dirname, '..', 'web', 'index.html'));
 });
 
 // 2. Admin Panel
 app.get('/admin', (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.sendFile(path.join(__dirname, '..', 'web', 'admin.html'));
 });
 
@@ -416,31 +868,68 @@ function verifyAdminToken(rawToken) {
     return crypto.timingSafeEqual(sigBuf, expBuf);
 }
 
-function requireAdminSession(req, res, next) {
+function verifyTelegramAdminFromHeader(req, primaryOnly = false) {
+    const rawInit = req.headers['x-telegram-init-data'];
+    if (!rawInit) return null;
+    const tgUser = verifyTelegramWebAppInitData(String(rawInit));
+    if (!tgUser || !tgUser.id) return null;
+    const uid = String(tgUser.id).trim();
+    const primaryAdmin = String(getAdminId() || '').trim();
+    if (primaryAdmin && uid === primaryAdmin) return { uid, primary: true };
+    if (primaryOnly) return null;
+    const isHelperList = Array.isArray(db.data?.helperAdmins) && db.data.helperAdmins.some(h => String(h.userId || h).trim() === uid);
+    const dbUser = db.data?.users?.[uid];
+    const isHelperUser = !!(dbUser && dbUser.role === 'helper_admin' && dbUser.helperAdminEnabled !== false);
+    if (isHelperList || isHelperUser) return { uid, primary: false };
+    return null;
+}
+
+function isAuthorizedAdminRequest(req, primaryOnly = false) {
     const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
-    if (!verifyAdminToken(auth)) {
+    if (verifyAdminToken(auth)) return true;
+    return !!verifyTelegramAdminFromHeader(req, primaryOnly);
+}
+
+function requireAdminSession(req, res, next) {
+    if (!isAuthorizedAdminRequest(req)) {
         return res.status(401).json({ success: false, message: 'Admin authentication required.' });
     }
     next();
 }
 
-// API: Admin Login Check
+// API: Admin Login Check (with brute-force protection)
 app.post('/api/admin/login', (req, res) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const authWin = _adminAuthWindowMap.get(ip) || { count: 0, resetAt: now + 10 * 60 * 1000 };
+    if (now > authWin.resetAt) {
+        authWin.count = 0;
+        authWin.resetAt = now + 10 * 60 * 1000;
+    }
+    if (authWin.count >= 25) {
+        recordSecurityThreat('AUTH_BRUTE_FORCE', ip, '/api/admin/login', 'Too many failed admin login attempts', true);
+        return res.status(429).json({ success: false, message: 'Too many login attempts. Please wait 10 minutes.' });
+    }
+
     const { password, token } = req.body;
     // Token-based login (for bot auto-login)
     if (token) {
-        const validToken = generateAdminToken();
-        // We check against stored pending tokens
         if (global._pendingAdminTokens && global._pendingAdminTokens[token] && Date.now() < global._pendingAdminTokens[token]) {
             delete global._pendingAdminTokens[token];
+            _adminAuthWindowMap.delete(ip);
             return res.json({ success: true, token: issueAdminToken() });
         }
+        authWin.count += 1;
+        _adminAuthWindowMap.set(ip, authWin);
         return res.json({ success: false, message: 'Invalid or expired token' });
     }
     // Password-based login
     if (password === (config.ADMIN_PASSWORD || 'admin123')) {
+        _adminAuthWindowMap.delete(ip);
         res.json({ success: true, token: issueAdminToken() });
     } else {
+        authWin.count += 1;
+        _adminAuthWindowMap.set(ip, authWin);
         res.json({ success: false, message: 'Invalid password' });
     }
 });
@@ -515,6 +1004,24 @@ app.post('/api/admin/telegram-auth', (req, res) => {
         adminId: uid,
         firstName: tgUser.first_name || 'Admin'
     });
+});
+
+// Centralized Admin Auth Guard: protects all /api/admin/* endpoints except auth & public read-only catalog GETs
+const PUBLIC_ADMIN_CATALOG_GETS = new Set([
+    '/vpn',
+    '/cards',
+    '/tasks',
+    '/costs',
+    '/email-services',
+    '/smm/costs',
+    '/config'
+]);
+
+app.use('/api/admin', (req, res, next) => {
+    const p = req.path || '/';
+    if (p === '/login' || p === '/telegram-auth') return next();
+    if (req.method === 'GET' && PUBLIC_ADMIN_CATALOG_GETS.has(p)) return next();
+    return requireAdminSession(req, res, next);
 });
 
 // ---------------- DB AUTO BACKUP SCHEDULER ----------------
@@ -735,13 +1242,11 @@ app.get('/api/admin/db/backups', (req, res) => {
 // API: Download a selected backup file
 app.get('/api/admin/db/download/:file', (req, res) => {
     try {
-        const path = require('path');
-        const file = req.params.file;
-        const dir = _getBackupsDir();
-        const full = path.join(dir, file);
+        const file = path.basename(String(req.params.file || '').trim());
+        const dir = path.resolve(_getBackupsDir());
+        const full = path.resolve(dir, file);
 
-        // Security check
-        if (!full.startsWith(dir)) return res.status(403).send('Forbidden');
+        if (!file || !full.startsWith(dir + path.sep)) return res.status(403).send('Forbidden');
         if (!fs.existsSync(full)) return res.status(404).send('Not Found');
 
         res.download(full);
@@ -753,14 +1258,12 @@ app.get('/api/admin/db/download/:file', (req, res) => {
 // API: Restore/Merge from a selected backup file
 app.post('/api/admin/db/restore', (req, res) => {
     try {
-        const fs = require('fs');
-        const path = require('path');
-        const file = (req.body.file || '').trim();
+        const file = path.basename(String(req.body.file || '').trim());
         if (!file) return res.json({ success: false, message: 'file is required' });
 
-        const dir = _getBackupsDir();
-        const full = path.join(dir, file);
-        if (!full.startsWith(dir)) return res.json({ success: false, message: 'Invalid file path' });
+        const dir = path.resolve(_getBackupsDir());
+        const full = path.resolve(dir, file);
+        if (!full.startsWith(dir + path.sep)) return res.json({ success: false, message: 'Invalid file path' });
         if (!fs.existsSync(full)) return res.json({ success: false, message: 'Backup file not found' });
 
         const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
@@ -788,12 +1291,11 @@ app.post('/api/admin/db/restore', (req, res) => {
 // API: Delete a selected backup file
 app.delete('/api/admin/db/backups/:file', (req, res) => {
     try {
-        const file = req.params.file;
-        const dir = _getBackupsDir();
-        const full = path.join(dir, file);
+        const file = path.basename(String(req.params.file || '').trim());
+        const dir = path.resolve(_getBackupsDir());
+        const full = path.resolve(dir, file);
 
-        // Security check
-        if (!full.startsWith(dir)) return res.json({ success: false, message: 'Forbidden' });
+        if (!file || !full.startsWith(dir + path.sep)) return res.json({ success: false, message: 'Forbidden' });
         if (!fs.existsSync(full)) return res.json({ success: false, message: 'Backup file not found' });
 
         fs.unlinkSync(full);
@@ -1131,10 +1633,8 @@ app.get('/api/admin/config', (req, res) => {
 });
 
 app.post('/api/admin/toggle-maintenance', (req, res) => {
-    const { userId } = req.body;
-    const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
-    if (!verifyAdminToken(auth) && String(userId) !== String(getAdminId())) {
-        return res.json({ success: false, message: 'Unauthorized' });
+    if (!isAuthorizedAdminRequest(req)) {
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
     }
 
     if (!db.data.meta) db.data.meta = {};
@@ -1144,10 +1644,9 @@ app.post('/api/admin/toggle-maintenance', (req, res) => {
 });
 
 app.post('/api/admin/update-config', (req, res) => {
-    const { userId, dailyBonus, welcomeCredits, countryAdRewards, virtualNumberMode } = req.body;
-    const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
-    if (!verifyAdminToken(auth) && String(userId) !== String(getAdminId())) {
-        return res.json({ success: false, message: 'Unauthorized' });
+    const { dailyBonus, welcomeCredits, countryAdRewards, virtualNumberMode } = req.body;
+    if (!isAuthorizedAdminRequest(req)) {
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
     }
 
     if (dailyBonus !== undefined) db.data.settings.dailyBonus = parseInt(dailyBonus);
@@ -1161,10 +1660,8 @@ app.post('/api/admin/update-config', (req, res) => {
 });
 
 app.get('/api/admin/all-messages', (req, res) => {
-    const { userId } = req.query;
-    const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
-    if (!verifyAdminToken(auth) && String(userId) !== String(getAdminId())) {
-        return res.json({ success: false, message: 'Unauthorized' });
+    if (!isAuthorizedAdminRequest(req)) {
+        return res.status(401).json({ success: false, message: 'Unauthorized' });
     }
 
     const messages = {};
@@ -1313,10 +1810,10 @@ app.get('/api/user/:userId', async (req, res, next) => {
                 if (user.ipHistory.length > 5) user.ipHistory = user.ipHistory.slice(0, 5);
                 db.save(true);
             }
-            // Check IP ban
-            const bannedIps = db.data.bannedIps || [];
-            if (bannedIps.includes(cleanIp)) {
-                return res.json({ success: false, message: 'Access denied. Your IP has been banned.' });
+            // Check IP ban (supports single IP + CIDR ranges)
+            const ipHit = isIpBannedByFirewall(cleanIp);
+            if (ipHit) {
+                return res.status(403).json({ success: false, ipBanned: true, message: `Access denied. ${ipHit.meta?.reason || 'Your IP has been banned.'}` });
             }
         }
     } catch (e) { /* silent */ }
@@ -1333,6 +1830,8 @@ app.get('/api/user/:userId', async (req, res, next) => {
     const tokenBalance = db.getTokenBalance(user);
     // Always use the max of both gem fields — handles mismatch from exchange
     const gemBalance = Math.max(parseFloat(user.Gems || 0), parseFloat(user.balance_Gems || 0));
+    const userCurrentlyBanned = typeof db.isBanned === 'function' ? db.isBanned(user.id) : Boolean(user.banned);
+    const isAdminUser = isUnlimitedAdminUser(user);
 
     res.json({
         success: true,
@@ -1350,10 +1849,14 @@ app.get('/api/user/:userId', async (req, res, next) => {
             balance_Gems: gemBalance,
             usd: user.usd || 0,
             // Status fields
-            banned: user.banned || false,
+            banned: userCurrentlyBanned,
+            banReason: userCurrentlyBanned ? (user.banReason || 'Violation of platform rules') : null,
+            banExpiresAt: userCurrentlyBanned ? (user.banExpiresAt || null) : null,
             verified: user.verified || false,
             adminVerified: user.adminVerified || false,
             role: user.role || 'user',
+            isAdmin: isAdminUser,
+            unlimitedBalance: isAdminUser,
             apiKey: user.apiKey || null,
             apiStatus: user.apiStatus || 'allow',
             // Stats
@@ -1368,6 +1871,8 @@ app.get('/api/user/:userId', async (req, res, next) => {
         tokens: tokenBalance,
         Gems: gemBalance,
         balance_Gems: gemBalance,
+        isAdmin: isAdminUser,
+        unlimitedBalance: isAdminUser,
         invites: user.referralCount || (Array.isArray(user.referredUsers) ? user.referredUsers.length : 0) || 0,
         referralCount: user.referralCount || (Array.isArray(user.referredUsers) ? user.referredUsers.length : 0) || 0,
         dailyStreak: user.dailyStreak || 0,
@@ -1501,6 +2006,7 @@ app.get('/api/user/sync/:userId', async (req, res) => {
     const tokenBalance = db.getTokenBalance(user);
     // Always use the max of both gem fields for correct balance
     const gemBalance = Math.max(parseFloat(user.Gems || 0), parseFloat(user.balance_Gems || 0));
+    const isAdminUser = isUnlimitedAdminUser(user);
 
     res.json({
         success: true,
@@ -1515,13 +2021,15 @@ app.get('/api/user/sync/:userId', async (req, res) => {
         verified: user.verified || false,
         adminVerified: user.adminVerified || false,
         role: user.role || 'user',
+        isAdmin: isAdminUser,
+        unlimitedBalance: isAdminUser,
         apiStatus: user.apiStatus || 'allow',
         apiKey: user.apiKey || '',
         completedTasks: user.completedTasks || [],
         lastClaim: user.lastDaily || 0,
         dailyStreak: user.dailyStreak || 0,
         banned: user.banned || false,
-        history: (user.history || []).slice(0, 50),
+        history: (user.history || []).slice(0, 50).map(maskHistoryEntrySender),
         purchasedAccounts: (user.purchasedAccounts || []).map(p => ({ itemId: p.itemId || '', category: p.category || '', price: p.price || 0, purchasedAt: p.purchasedAt || p.date || 0 }))
     });
 });
@@ -1667,6 +2175,8 @@ app.post('/api/register', async (req, res) => {
 
     console.log(`[AUTH] User registered: ${userId}, Key present: ${!!user.apiKey}, Status: ${user.apiStatus || 'allow'}`);
 
+    const isAdminUser = isUnlimitedAdminUser(user);
+
     res.json({
         success: true,
         userId,
@@ -1686,6 +2196,8 @@ app.post('/api/register', async (req, res) => {
         verified: user.successfulVerifications > 0 || user.verified || false,
         adminVerified: user.adminVerified || false,
         role: user.role || 'user',
+        isAdmin: isAdminUser,
+        unlimitedBalance: isAdminUser,
         apiStatus: user.apiStatus || 'allow',
         apiKey: user.apiKey || null,
         banned: user.banned || user.blocked || false,
@@ -1719,10 +2231,11 @@ app.post('/api/email/generate', async (req, res) => {
         const user = await db.getUser(userId);
         if (!user) return res.json({ success: false, message: 'User not found' });
 
+        const isAdmin = isUnlimitedAdminUser(user);
         const cost = EMAIL_COSTS[type] || 0;
         const balance = db.getTokenBalance(user);
 
-        if (balance < cost) {
+        if (!isAdmin && balance < cost) {
             return res.json({ success: false, message: `Insufficient balance. Need ${cost} tokens.` });
         }
 
@@ -1735,7 +2248,9 @@ app.post('/api/email/generate', async (req, res) => {
 
         // Deduction
         if (cost > 0) {
-            db.setTokenBalance(user, balance - cost);
+            if (!isAdmin) {
+                db.setTokenBalance(user, balance - cost);
+            }
             if (!user.history) user.history = [];
             user.history.unshift({
                 type: 'usage',
@@ -1792,7 +2307,7 @@ app.get('/api/history/:userId', async (req, res) => {
         });
     }
 
-    const history = user.history || [];
+    const history = (user.history || []).map(maskHistoryEntrySender);
     res.json({ success: true, history: history });
 });
 
@@ -2016,11 +2531,11 @@ app.post('/api/ad/claim', async (req, res) => {
 
 // API: Quiz Leaderboard
 app.get('/api/quiz/leaderboard', (req, res) => {
-    const users = Object.values(db.data.users || {}).filter(u => ![123, 999999].includes(parseInt(u.id)));
+    const users = Object.values(db.data.users || {}).filter(u => u && ![123, 999999].includes(parseInt(u.id)) && !isUnlimitedAdminUser(u));
     const leaderboard = users
         .filter(u => u.quizPoints > 0)
         .map(u => ({
-            name: u.firstName || u.username || 'User',
+            name: sanitizePublicUserName(u),
             points: u.quizPoints || 0,
             correctCount: u.quizCorrectCount || 0
         }))
@@ -2230,14 +2745,17 @@ app.post('/api/accounts/buy-category', async (req, res) => {
         return res.json({ success: false, message: 'Sorry, currently no card or service available.' });
     }
 
+    const isAdmin = isUnlimitedAdminUser(user);
     const userTokens = db.getTokenBalance(user);
-    if (userTokens < parseInt(price)) {
+    if (!isAdmin && userTokens < parseInt(price)) {
         return res.json({ success: false, message: 'Insufficient tokens' });
     }
 
     // Deduct tokens safely
     const priceInt = parseInt(price);
-    db.setTokenBalance(user, userTokens - priceInt);
+    if (!isAdmin) {
+        db.setTokenBalance(user, userTokens - priceInt);
+    }
 
     // Prepare response data — card stock uses {key, info}, account stock uses {email, password}
     const cardKey = account.key || account.email || account.value || '';
@@ -2335,18 +2853,21 @@ app.post('/api/generate/live-check', async (req, res) => {
     const currency = (settings.costs && settings.costs[`${serviceKey}Currency`]) || 'token';
 
     // Deduct balance
-    if (currency === 'Gems' || currency === 'gem') {
-        const currentGems = parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0));
-        if (currentGems < cost) return res.json({ success: false, message: `Insufficient Gems. Need ${cost} Gems.` });
-        user.Gems = parseFloat((currentGems - cost).toFixed(4));
-        user.balance_Gems = user.Gems;
-    } else if (currency === 'usd' || currency === 'USD') {
-        if ((user.usd || 0) < cost) return res.json({ success: false, message: `Insufficient USD. Need $${cost}.` });
-        user.usd = (user.usd || 0) - cost;
-    } else {
-        const userTokens = db.getTokenBalance(user);
-        if (userTokens < cost) return res.json({ success: false, message: `Insufficient tokens. Need ${cost} TC.` });
-        db.setTokenBalance(user, userTokens - cost);
+    const isAdmin = isUnlimitedAdminUser(user);
+    if (!isAdmin) {
+        if (currency === 'Gems' || currency === 'gem') {
+            const currentGems = parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0));
+            if (currentGems < cost) return res.json({ success: false, message: `Insufficient Gems. Need ${cost} Gems.` });
+            user.Gems = parseFloat((currentGems - cost).toFixed(4));
+            user.balance_Gems = user.Gems;
+        } else if (currency === 'usd' || currency === 'USD') {
+            if ((user.usd || 0) < cost) return res.json({ success: false, message: `Insufficient USD. Need $${cost}.` });
+            user.usd = (user.usd || 0) - cost;
+        } else {
+            const userTokens = db.getTokenBalance(user);
+            if (userTokens < cost) return res.json({ success: false, message: `Insufficient tokens. Need ${cost} TC.` });
+            db.setTokenBalance(user, userTokens - cost);
+        }
     }
 
     // Add to history
@@ -2593,25 +3114,28 @@ app.post('/api/generate/:service', (req, res) => {
 
     const currency = settings.costs[`${service}Currency`] || 'token';
 
-    if (currency === 'Gems' || currency === 'gem') {
-        const userGems = parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0));
-        if (userGems < cost) {
-            return res.json({ success: false, message: `Insufficient Gems. Need ${cost} Gems.` });
+    const isAdmin = isUnlimitedAdminUser(user);
+    if (!isAdmin) {
+        if (currency === 'Gems' || currency === 'gem') {
+            const userGems = parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0));
+            if (userGems < cost) {
+                return res.json({ success: false, message: `Insufficient Gems. Need ${cost} Gems.` });
+            }
+            user.Gems = parseFloat((userGems - cost).toFixed(4));
+            user.balance_Gems = user.Gems;
+        } else if (currency === 'usd' || currency === 'USD') {
+            const userUsd = user.usd || 0;
+            if (userUsd < cost) {
+                return res.json({ success: false, message: `Insufficient USD. Need $${cost}.` });
+            }
+            user.usd = (user.usd || 0) - cost;
+        } else {
+            const userTokens = db.getTokenBalance(user);
+            if (userTokens < cost) {
+                return res.json({ success: false, message: `Insufficient tokens. Need ${cost} TC.` });
+            }
+            db.setTokenBalance(user, db.getTokenBalance(user) - cost);
         }
-        user.Gems = parseFloat((userGems - cost).toFixed(4));
-        user.balance_Gems = user.Gems;
-    } else if (currency === 'usd' || currency === 'USD') {
-        const userUsd = user.usd || 0;
-        if (userUsd < cost) {
-            return res.json({ success: false, message: `Insufficient USD. Need $${cost}.` });
-        }
-        user.usd = (user.usd || 0) - cost;
-    } else {
-        const userTokens = db.getTokenBalance(user);
-        if (userTokens < cost) {
-            return res.json({ success: false, message: `Insufficient tokens. Need ${cost} TC.` });
-        }
-        db.setTokenBalance(user, db.getTokenBalance(user) - cost);
     }
 
     // Add to history
@@ -2896,11 +3420,12 @@ app.post('/api/user/apikey/generate', async (req, res) => {
         // Cost Management:
         // Creation (No existing key) = 500 Gems
         // Regeneration (Existing key) = 250 Gems
+        const isAdmin = isUnlimitedAdminUser(user);
         const isRegeneration = !!user.apiKey;
         const cost = isRegeneration ? 250 : 500;
         const currentGems = user.Gems || user.gems || 0;
 
-        if (currentGems < cost) {
+        if (!isAdmin && currentGems < cost) {
             return res.status(400).json({
                 success: false,
                 message: `Insufficient gems. You need ${cost} gems to ${isRegeneration ? 'regenerate' : 'create'} an API key.`
@@ -2908,8 +3433,10 @@ app.post('/api/user/apikey/generate', async (req, res) => {
         }
 
         // Deduct gems — sync both fields
-        user.Gems = parseFloat((currentGems - cost).toFixed(4));
-        user.balance_Gems = user.Gems;
+        if (!isAdmin) {
+            user.Gems = parseFloat((currentGems - cost).toFixed(4));
+            user.balance_Gems = user.Gems;
+        }
 
         // Generate new API key
         const apiKey = generateApiKeyValue();
@@ -3280,16 +3807,17 @@ app.get('/api/v1/user/stats', validateApiKey, (req, res) => {
 // API: Temp Mail - Create
 app.post('/api/v1/email/temp/create', validateApiKey, async (req, res) => {
     try {
+        const isAdmin = isUnlimitedAdminUser(req.apiUser);
         const cost = 5;
         const balance = db.getTokenBalance(req.apiUser);
-        if (balance < cost) return res.status(400).json({ success: false, message: 'Insufficient balance' });
+        if (!isAdmin && balance < cost) return res.status(400).json({ success: false, message: 'Insufficient balance' });
 
         // Logic to generate temp email
         const domains = ['autosverify.com', 'mail-box.site', 'temp-verify.org'];
         const domain = domains[Math.floor(Math.random() * domains.length)];
         const email = `api_${Math.random().toString(36).slice(2, 10)}@${domain}`;
 
-        db.setTokenBalance(req.apiUser, balance - cost);
+        if (!isAdmin) db.setTokenBalance(req.apiUser, balance - cost);
         await recordApiUsage(req.apiUser, 'tempMail', 'create', cost);
 
         res.json({ success: true, email, cost });
@@ -3306,9 +3834,10 @@ app.post('/api/v1/email/premium/buy', validateApiKey, async (req, res) => {
             return res.status(400).json({ success: false, message: 'Invalid type. Use gmail or hotmail' });
         }
 
+        const isAdmin = isUnlimitedAdminUser(req.apiUser);
         const cost = type === 'gmail' ? 50 : 30;
         const balance = db.getTokenBalance(req.apiUser);
-        if (balance < cost) return res.status(400).json({ success: false, message: 'Insufficient balance' });
+        if (!isAdmin && balance < cost) return res.status(400).json({ success: false, message: 'Insufficient balance' });
 
         // Admin pool only
         const pool = db.data.emailPool?.[type] || [];
@@ -3328,7 +3857,7 @@ app.post('/api/v1/email/premium/buy', validateApiKey, async (req, res) => {
         });
         db.save(true);
 
-        db.setTokenBalance(req.apiUser, balance - cost);
+        if (!isAdmin) db.setTokenBalance(req.apiUser, balance - cost);
         await recordApiUsage(req.apiUser, 'premiumMail', `buy_${type}`, cost);
 
         res.json({ success: true, type, email: poolEmail.email, password: poolEmail.password || null, cost });
@@ -3349,11 +3878,12 @@ app.post('/api/v1/store/buy', validateApiKey, async (req, res) => {
 
         if (!item) return res.status(404).json({ success: false, message: 'Item not found in store' });
 
+        const isAdmin = isUnlimitedAdminUser(req.apiUser);
         const cost = item.price || 100;
         const balance = db.getTokenBalance(req.apiUser);
-        if (balance < cost) return res.status(400).json({ success: false, message: 'Insufficient balance' });
+        if (!isAdmin && balance < cost) return res.status(400).json({ success: false, message: 'Insufficient balance' });
 
-        db.setTokenBalance(req.apiUser, balance - cost);
+        if (!isAdmin) db.setTokenBalance(req.apiUser, balance - cost);
         await recordApiUsage(req.apiUser, 'store', `buy_${itemId}`, cost);
 
         res.json({
@@ -4024,8 +4554,9 @@ app.post('/api/mail/generate', async (req, res) => {
     else if (requestedService === 'student') currency = costs.studentCurrency || 'token';
     else currency = costs.tempmailCurrency || 'token';
 
+    const isAdmin = isUnlimitedAdminUser(user);
     // Balance check based on currency
-    if (tokenCost > 0) {
+    if (tokenCost > 0 && !isAdmin) {
         if (currency === 'Gems' || currency === 'gem') {
             const userGems = user.Gems || 0;
             if (userGems < tokenCost) {
@@ -4141,14 +4672,16 @@ app.post('/api/mail/generate', async (req, res) => {
     }
 
     if (tokenCost > 0) {
-        if (currency === 'Gems' || currency === 'gem') {
-            const currentGemsForMail = parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0));
-            user.Gems = parseFloat((currentGemsForMail - tokenCost).toFixed(4));
-            user.balance_Gems = user.Gems;
-        } else if (currency === 'usd' || currency === 'USD') {
-            user.usd = (user.usd || 0) - tokenCost;
-        } else {
-            db.setTokenBalance(user, db.getTokenBalance(user) - tokenCost);
+        if (!isAdmin) {
+            if (currency === 'Gems' || currency === 'gem') {
+                const currentGemsForMail = parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0));
+                user.Gems = parseFloat((currentGemsForMail - tokenCost).toFixed(4));
+                user.balance_Gems = user.Gems;
+            } else if (currency === 'usd' || currency === 'USD') {
+                user.usd = (user.usd || 0) - tokenCost;
+            } else {
+                db.setTokenBalance(user, db.getTokenBalance(user) - tokenCost);
+            }
         }
 
         if (!user.history) user.history = [];
@@ -4190,12 +4723,13 @@ app.post('/api/mail/renew-custom', async (req, res) => {
     const user = users[userId];
     if (!user) return res.json({ success: false, message: 'User not found' });
 
+    const isAdmin = isUnlimitedAdminUser(user);
     const settings = db.getSettings();
     const costs = settings.costs || {};
     const tokenCost = costs.renewmail || 30;
     const bal = db.getTokenBalance(user);
 
-    if (bal < tokenCost) return res.json({ success: false, message: `Insufficient tokens. Need ${tokenCost} TC.` });
+    if (!isAdmin && bal < tokenCost) return res.json({ success: false, message: `Insufficient tokens. Need ${tokenCost} TC.` });
 
     // Normalize type
     const requestedType = (type === 'premium' || type === 'gmail') ? 'gmail' : 'hotmail';
@@ -4236,7 +4770,9 @@ app.post('/api/mail/renew-custom', async (req, res) => {
     }
 
     // Deduct tokens
-    db.setTokenBalance(user, bal - tokenCost);
+    if (!isAdmin) {
+        db.setTokenBalance(user, bal - tokenCost);
+    }
     if (!user.history) user.history = [];
     user.history.unshift({
         type: 'mail_renew',
@@ -4328,9 +4864,10 @@ app.get('/api/mail/inbox', async (req, res) => {
             const users = getUsersObj();
             const user = users[userId];
             if (!user) return res.json({ success: false, message: 'User not found', messages: [] });
+            const isAdmin = isUnlimitedAdminUser(user);
             const bal = db.getTokenBalance(user);
-            if (bal < cost) return res.json({ success: false, message: 'Insufficient tokens', newBalance: bal, messages: [] });
-            db.setTokenBalance(user, bal - cost);
+            if (!isAdmin && bal < cost) return res.json({ success: false, message: 'Insufficient tokens', newBalance: bal, messages: [] });
+            if (!isAdmin) db.setTokenBalance(user, bal - cost);
             if (!user.history) user.history = [];
             user.history.unshift({ type: 'mail_inbox_refresh', amount: cost, currency: 'tokens', date: Date.now() });
             saveUsersObj(users);
@@ -4449,41 +4986,54 @@ app.post('/api/admin/users/:userId/tokens', requireAdminSession, (req, res) => {
     res.json({ success: true, newBalance: db.getTokenBalance(u) });
 });
 
-// API: Admin - Ban/Unban User (with real-time sync)
+// API: Admin - Ban/Unban User (with real-time cache sync, reason, timed ban & linked IP sync)
 app.post('/api/admin/users/:userId/ban', requireAdminSession, (req, res) => {
     const { userId } = req.params;
-    const { ban } = req.body;
+    const { ban, reason, durationHours, banIpToo, unbanIpToo } = req.body || {};
     const users = getUsersObj();
     const user = users[userId];
 
     if (!user) return res.json({ success: false, message: 'User not found' });
 
-    // Ensure boolean value, never undefined
     const banStatus = ban === true || ban === 'true' || ban === 1 || ban === '1';
-    user.banned = banStatus;
-    user.blocked = banStatus; // Keep both in sync
-
-    if (banStatus) {
-        user.bannedAt = Date.now();
-        user.status = 'banned';
+    if (typeof db.setBanned === 'function') {
+        db.setBanned(userId, banStatus, { reason, durationHours });
     } else {
-        user.status = 'active';
-        delete user.bannedAt;
+        user.banned = banStatus;
+        user.blocked = banStatus;
+        user.status = banStatus ? 'banned' : 'active';
+        if (banStatus) user.bannedAt = new Date().toISOString();
+        else delete user.bannedAt;
+        saveUsersObj(users, true);
     }
 
-    saveUsersObj(users);
+    let linkedIpRule = null;
+    if (banStatus && banIpToo && user.lastIp) {
+        linkedIpRule = banIpRule(user.lastIp, {
+            reason: reason ? `User ${userId} ban: ${reason}` : `Linked to banned User ID ${userId}`,
+            durationHours
+        });
+    } else if (!banStatus && unbanIpToo && user.lastIp) {
+        unbanIpRule(user.lastIp);
+    }
 
-    // ===== REAL-TIME SYNC =====
-    // Update system version to trigger admin panel refresh
     db.updateSystemVersion();
-    console.log(`[BAN] User ${userId} ban status updated to: ${banStatus} - sync triggered`);
+    console.log(`[BAN] User ${userId} ban status updated to: ${banStatus} (linkedIp=${linkedIpRule || 'none'})`);
 
-    res.json({ success: true, banned: user.banned, version: db.getSystemVersion() });
+    res.json({
+        success: true,
+        banned: Boolean(user.banned),
+        banReason: user.banReason || null,
+        banExpiresAt: user.banExpiresAt || null,
+        linkedIpBanned: linkedIpRule,
+        version: db.getSystemVersion()
+    });
 });
 
 // API: Admin — Get User IP History
 app.get('/api/admin/users/:userId/ips', requireAdminSession, (req, res) => {
     try {
+        pruneExpiredIpBans();
         const { userId } = req.params;
         const users = getUsersObj();
         const user = users[userId];
@@ -4492,32 +5042,50 @@ app.get('/api/admin/users/:userId/ips', requireAdminSession, (req, res) => {
             success: true,
             lastIp: user.lastIp || null,
             ipHistory: user.ipHistory || [],
-            bannedIps: db.data.bannedIps || []
+            bannedIps: db.data.bannedIps || [],
+            bannedIpDetails: db.data.bannedIpDetails || {}
         });
     } catch (e) {
         res.json({ success: false, message: e.message });
     }
 });
 
-// API: Admin — Ban / Unban an IP address
+// API: Admin — Ban / Unban an IP address or CIDR range
 app.post('/api/admin/ip-ban', requireAdminSession, (req, res) => {
     try {
-        const { ip, action } = req.body; // action: 'ban' | 'unban'
-        if (!ip) return res.json({ success: false, message: 'IP is required' });
-
-        if (!db.data.bannedIps) db.data.bannedIps = [];
+        const rawIp = req.body?.ip;
+        const action = req.body?.action; // action: 'ban' | 'unban'
+        const reason = req.body?.reason;
+        const durationHours = req.body?.durationHours;
 
         if (action === 'unban') {
-            db.data.bannedIps = db.data.bannedIps.filter(i => i !== ip);
-            db.save(true);
-            return res.json({ success: true, message: `IP ${ip} unbanned` });
+            if (!rawIp || !String(rawIp).trim()) {
+                return res.status(400).json({ success: false, message: 'IP or CIDR range is required' });
+            }
+            const out = unbanIpRule(rawIp);
+            return res.json({
+                success: true,
+                removed: out.removed,
+                message: `IP ${out.rule} unbanned`,
+                bannedIps: db.data.bannedIps || [],
+                bannedIpDetails: db.data.bannedIpDetails || {}
+            });
         }
 
-        if (!db.data.bannedIps.includes(ip)) {
-            db.data.bannedIps.push(ip);
-            db.save(true);
+        const norm = normalizeIpOrCidrRule(rawIp);
+        if (!norm) {
+            return res.status(400).json({ success: false, message: 'Valid IPv4, IPv6, or CIDR (e.g. 198.51.100.0/24) is required' });
         }
-        return res.json({ success: true, message: `IP ${ip} banned` });
+        if (isLoopbackIp(norm)) {
+            return res.status(400).json({ success: false, message: 'Cannot ban loopback address' });
+        }
+        banIpRule(norm, { reason, durationHours });
+        return res.json({
+            success: true,
+            message: `IP ${norm} banned`,
+            bannedIps: db.data.bannedIps || [],
+            bannedIpDetails: db.data.bannedIpDetails || {}
+        });
     } catch (e) {
         res.json({ success: false, message: e.message });
     }
@@ -4525,7 +5093,12 @@ app.post('/api/admin/ip-ban', requireAdminSession, (req, res) => {
 
 // API: Admin — List all banned IPs
 app.get('/api/admin/ip-bans', requireAdminSession, (req, res) => {
-    res.json({ success: true, bannedIps: db.data.bannedIps || [] });
+    pruneExpiredIpBans();
+    res.json({
+        success: true,
+        bannedIps: db.data.bannedIps || [],
+        bannedIpDetails: db.data.bannedIpDetails || {}
+    });
 });
 
 // API: Admin - Delete User
@@ -4647,10 +5220,9 @@ app.post('/api/admin/helper-admins/add', async (req, res) => {
     try {
         const { adminUserId, targetUserId } = req.body;
 
-        // Only main admin can add helpers
-        const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
-        if (!verifyAdminToken(auth) && String(adminUserId) !== String(getAdminId())) {
-            return res.json({ success: false, message: 'Only main admin can add helper admins' });
+        // Only main admin (or admin token) can add helpers
+        if (!isAuthorizedAdminRequest(req, true)) {
+            return res.status(403).json({ success: false, message: 'Only main admin can add helper admins' });
         }
 
         const users = getUsersObj();
@@ -4691,12 +5263,11 @@ app.post('/api/admin/helper-admins/add', async (req, res) => {
 app.post('/api/admin/helper-admins/:userId/toggle', async (req, res) => {
     try {
         const { userId } = req.params;
-        const { adminUserId, enabled } = req.body;
+        const { enabled } = req.body;
 
-        // Only main admin can toggle helpers
-        const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
-        if (!verifyAdminToken(auth) && String(adminUserId) !== String(getAdminId())) {
-            return res.json({ success: false, message: 'Only main admin can manage helper admins' });
+        // Only main admin (or admin token) can toggle helpers
+        if (!isAuthorizedAdminRequest(req, true)) {
+            return res.status(403).json({ success: false, message: 'Only main admin can manage helper admins' });
         }
 
         const users = getUsersObj();
@@ -4733,12 +5304,11 @@ app.post('/api/admin/helper-admins/:userId/toggle', async (req, res) => {
 app.delete('/api/admin/helper-admins/:userId', async (req, res) => {
     try {
         const { userId } = req.params;
-        const { adminUserId, deleteMessages } = req.body;
+        const { deleteMessages } = req.body;
 
-        // Only main admin can remove helpers
-        const auth = req.headers['authorization'] || req.headers['x-admin-token'] || '';
-        if (!verifyAdminToken(auth) && String(adminUserId) !== String(getAdminId())) {
-            return res.json({ success: false, message: 'Only main admin can remove helper admins' });
+        // Only main admin (or admin token) can remove helpers
+        if (!isAuthorizedAdminRequest(req, true)) {
+            return res.status(403).json({ success: false, message: 'Only main admin can remove helper admins' });
         }
 
         const users = getUsersObj();
@@ -4854,11 +5424,12 @@ app.post('/api/exchange/convert', (req, res) => {
     const fromField = getField(from);
     const toField = getField(to);
 
+    const isAdmin = isUnlimitedAdminUser(user);
     // Read balance — for Gems, always check both fields
     const balance = from === 'Gems'
         ? parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0))
         : parseFloat(user[getField(from)] || 0);
-    if (balance < amt) return res.json({ success: false, message: 'Insufficient balance' });
+    if (!isAdmin && balance < amt) return res.json({ success: false, message: 'Insufficient balance' });
 
     // UPDATED RATES: 1 USD = 1000 Gems, 1 Gem = 100 Tokens
     const settings = db.getSettings();
@@ -4896,16 +5467,17 @@ app.post('/api/exchange/convert', (req, res) => {
 
     if (amountAfterFee <= 0) return res.json({ success: false, message: 'Amount too small after fee' });
 
-    // Update balances
-    if (from === 'tokens') db.setTokenBalance(user, db.getTokenBalance(user) - amt);
-    else if (from === 'Gems') {
-        // Sync both fields when deducting Gems
-        const currentGems = parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0));
-        const newGems = Math.max(0, Math.round((currentGems - amt) * 10000) / 10000);
-        user.Gems = newGems;
-        user.balance_Gems = newGems;
-    } else {
-        user[fromField] = Math.max(0, parseFloat(balance) - amt);
+    // Update balances (Admin has unlimited source balance — clamp to 0 without going negative)
+    if (!isAdmin) {
+        if (from === 'tokens') db.setTokenBalance(user, Math.max(0, db.getTokenBalance(user) - amt));
+        else if (from === 'Gems') {
+            const currentGems = parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0));
+            const newGems = Math.max(0, Math.round((currentGems - amt) * 10000) / 10000);
+            user.Gems = newGems;
+            user.balance_Gems = newGems;
+        } else {
+            user[fromField] = Math.max(0, parseFloat(balance) - amt);
+        }
     }
 
     if (to === 'tokens') db.setTokenBalance(user, db.getTokenBalance(user) + amountAfterFee);
@@ -4964,7 +5536,8 @@ app.post('/api/exchange/convert', (req, res) => {
 // API: User Transfer Assets
 app.post('/api/user/transfer', async (req, res) => {
     const { fromUserId, toUserId, amount, asset } = req.body;
-    if (!fromUserId || !toUserId || isNaN(amount) || amount <= 0 || !asset) {
+    const numericAmt = Number(amount);
+    if (!fromUserId || !toUserId || !Number.isFinite(numericAmt) || numericAmt <= 0 || !asset) {
         return res.json({ success: false, message: 'Invalid transfer details' });
     }
 
@@ -4976,16 +5549,22 @@ app.post('/api/user/transfer', async (req, res) => {
     if (!toUser) return res.json({ success: false, message: 'Recipient not found' });
     if (String(fromUserId) === String(toUserId)) return res.json({ success: false, message: 'Cannot transfer to yourself' });
 
+    const isSenderAdmin = isUnlimitedAdminUser(fromUser) || isAdminUserId(fromUserId);
+
     // Get transfer fee from config — USD always 0% fee
     const settings = db.getSettings();
     const transferFeePercent = (asset === 'usd' || asset === 'USD') ? 0 : (settings.transferFee || 5);
 
     // Calculate fee — USD: 0 fee, full amount goes to receiver
-    const rawFee = (amount * transferFeePercent) / 100;
+    const rawFee = (numericAmt * transferFeePercent) / 100;
     const transferFee = asset === 'usd' ? 0 : Math.ceil(rawFee);
     const amountAfterFee = asset === 'usd'
-        ? Math.round(parseFloat(amount) * 1000) / 1000
-        : (amount - transferFee);
+        ? Math.round(numericAmt * 1000) / 1000
+        : (numericAmt - transferFee);
+
+    if (amountAfterFee <= 0) {
+        return res.json({ success: false, message: 'Amount too small after transfer fee' });
+    }
 
     // Identify field names based on asset type
     let field = asset; // usd, Gems, tokens
@@ -4994,18 +5573,20 @@ app.post('/api/user/transfer', async (req, res) => {
     }
 
     const balance = parseFloat(fromUser[field]) || 0;
-    if (balance < amount) return res.json({
+    if (!isSenderAdmin && balance < numericAmt) return res.json({
         success: false,
         message: `Insufficient balance.`
     });
 
-    // Perform transfer - deduct full amount from sender
-    if (asset === 'tokens') {
-        db.setTokenBalance(fromUser, db.getTokenBalance(fromUser) - parseInt(amount));
-    } else if (asset === 'usd') {
-        fromUser[field] = Math.max(0, balance - parseFloat(amount));
-    } else {
-        fromUser[field] = Math.max(0, balance - parseInt(amount));
+    // Perform transfer - deduct from non-admin sender (Admin has unlimited balance)
+    if (!isSenderAdmin) {
+        if (asset === 'tokens') {
+            db.setTokenBalance(fromUser, Math.max(0, db.getTokenBalance(fromUser) - parseInt(numericAmt)));
+        } else if (asset === 'usd') {
+            fromUser[field] = Math.max(0, balance - numericAmt);
+        } else {
+            fromUser[field] = Math.max(0, balance - parseInt(numericAmt));
+        }
     }
 
     // Recipient receives amount after fee deduction
@@ -5018,15 +5599,20 @@ app.post('/api/user/transfer', async (req, res) => {
         db.setTokenBalance(toUser, db.getTokenBalance(toUser) + amountAfterFee);
     } else if (asset === 'usd') {
         toUser[toField] = parseFloat(((toUser[toField] || 0) + amountAfterFee).toFixed(3));
+    } else if (asset === 'Gems') {
+        const curGems = parseFloat(toUser.balance_Gems !== undefined ? toUser.balance_Gems : (toUser.Gems || 0));
+        const nextGems = parseFloat((curGems + amountAfterFee).toFixed(4));
+        toUser.Gems = nextGems;
+        toUser.balance_Gems = nextGems;
     } else {
         toUser[toField] = (toUser[toField] || 0) + amountAfterFee;
     }
 
-    // History Records
+    // History Records (Mask Admin sender identity cleanly as "Admin" only)
     if (!fromUser.history) fromUser.history = [];
     fromUser.history.unshift({
         type: 'transfer_out',
-        amount,
+        amount: numericAmt,
         fee: transferFee,
         feePercent: transferFeePercent,
         asset,
@@ -5040,21 +5626,29 @@ app.post('/api/user/transfer', async (req, res) => {
         type: 'transfer_in',
         amount: amountAfterFee,
         asset,
-        from: fromUserId,
-        fromUser: String(fromUserId),
+        from: isSenderAdmin ? 'Admin' : fromUserId,
+        fromUser: isSenderAdmin ? 'Admin' : String(fromUserId),
+        isAdminSender: isSenderAdmin,
+        detail: isSenderAdmin ? 'Received from Admin' : undefined,
         date: Date.now()
     });
 
     saveUsersObj(users);
 
+    if (isSenderAdmin && bot && toUser.id) {
+        const assetLabel = asset === 'usd' ? `$${amountAfterFee}` : `${amountAfterFee} ${asset === 'tokens' ? 'TC' : asset}`;
+        bot.sendMessage(toUser.id, `💸 *Balance Received*\n\nYou received *${assetLabel}* from *Admin*.`, { parse_mode: 'Markdown' }).catch(() => { });
+    }
+
     res.json({
         success: true,
+        unlimitedBalance: isSenderAdmin,
         message: asset === 'usd'
             ? `✅ Sent ${(() => { const v = parseFloat(amountAfterFee); return '$' + (Number.isInteger(v) ? v : v.toFixed(2).replace(/\.?0+$/, '')); })()} — No fee charged!`
-            : `✅ Sent ${amount} ${asset}, receiver gets ${amountAfterFee} ${asset} (Fee: ${transferFee} - ${transferFeePercent}%)`,
+            : `✅ Sent ${numericAmt} ${asset}, receiver gets ${amountAfterFee} ${asset} (Fee: ${transferFee} - ${transferFeePercent}%)`,
         fee: transferFee,
         feePercent: transferFeePercent,
-        amountSent: amount,
+        amountSent: numericAmt,
         amountReceived: amountAfterFee,
         newBalances: {
             tokens: db.getTokenBalance(fromUser),
@@ -5955,13 +6549,16 @@ app.post('/api/vcards/purchase', async (req, res) => {
         if (!card) return res.json({ success: false, message: 'Card not found' });
         if (card.status !== 'available') return res.json({ success: false, message: 'Card is not available' });
 
+        const isAdmin = isUnlimitedAdminUser(user);
         const price = parseFloat(card.price) || 0;
         const userBalance = parseFloat(user.usdBalance || user.balance || 0);
-        if (price > 0 && userBalance < price) return res.json({ success: false, message: `Insufficient balance. Need $${price.toFixed(2)}, have $${userBalance.toFixed(2)}` });
+        if (!isAdmin && price > 0 && userBalance < price) return res.json({ success: false, message: `Insufficient balance. Need $${price.toFixed(2)}, have $${userBalance.toFixed(2)}` });
 
         // Deduct balance
         if (price > 0) {
-            user.usdBalance = parseFloat((userBalance - price).toFixed(2));
+            if (!isAdmin) {
+                user.usdBalance = parseFloat((userBalance - price).toFixed(2));
+            }
             if (!user.history) user.history = [];
             user.history.push({ type: 'purchase', desc: `Virtual Card (${card.cardType.toUpperCase()}) ending ${card.cardNumber.slice(-4)}`, amount: -price, date: Date.now() });
         }
@@ -8786,16 +9383,19 @@ app.post('/api/accounts/buy', async (req, res) => {
     const idx = allAccounts.findIndex(a => a.id === accountId && !a.sold);
     if (idx === -1) return res.json({ success: false, message: 'Account not found or already sold' });
 
+    const isAdmin = isUnlimitedAdminUser(user);
     const account = allAccounts[idx];
     const userTokens = db.getTokenBalance(user);
 
-    if (userTokens < account.price) {
+    if (!isAdmin && userTokens < account.price) {
         return res.json({ success: false, message: `Insufficient tokens. Need ${account.price} TC.` });
     }
 
     // Deduct tokens
     const price = parseInt(account.price || 0);
-    db.setTokenBalance(user, userTokens - price);
+    if (!isAdmin) {
+        db.setTokenBalance(user, userTokens - price);
+    }
 
     // Mark sold
     account.sold = true;
@@ -9772,8 +10372,9 @@ app.post('/api/shop/buy', async (req, res) => {
     const isGems = chosenCurrency === 'gems';
     const isTokens = chosenCurrency === 'tokens' || chosenCurrency === 'tc';
 
-    // ── Balance check (only if price > 0) ────────────────────────────────
-    if (priceNum > 0) {
+    const isAdmin = isUnlimitedAdminUser(user);
+    // ── Balance check (only if price > 0 and non-admin) ───────────────────
+    if (priceNum > 0 && !isAdmin) {
         if (isUSD) {
             const bal = user.usd || 0;
             if (bal < priceNum) return res.json({ success: false, message: `Insufficient USD balance. Need $${priceNum}` });
@@ -11080,6 +11681,7 @@ app.get('/api/user-activity', (req, res) => {
         const userList = Object.values(db.data.users || {});
 
         userList.forEach(user => {
+            if (!user || isUnlimitedAdminUser(user)) return;
             if (user.history && user.history.length > 0) {
                 user.history.slice(0, 8).forEach(h => {
                     let action = 'spend';
@@ -11117,9 +11719,9 @@ app.get('/api/user-activity', (req, res) => {
                     }
 
                     allActivities.push({
-                        username: user.username || user.firstName || 'User',
+                        username: sanitizePublicUserName(user),
                         action: action,
-                        item: item,
+                        item: String(item || 'activity').replace(/@+/g, ''),
                         amount: amount,
                         currency: currency,
                         date: h.date || h.timestamp || Date.now()
@@ -11265,7 +11867,9 @@ app.get('/api/leaderboard', (req, res) => {
     let userRank = null;
     let userScore = 0;
 
-    const allUsersList = Object.values(db.data.users);
+    const allUsersList = Object.values(db.data.users || {}).filter(u => u && !isUnlimitedAdminUser(u));
+    const adminTokenHeader = req.headers['authorization'] || req.headers['x-admin-token'] || '';
+    const isAdminReq = Boolean(adminTokenHeader && typeof verifyAdminToken === 'function' && verifyAdminToken(adminTokenHeader));
 
     // ── Leaderboard Token Reward Config ──────────────────────────────────────
     const settings = db.getSettings();
@@ -11278,26 +11882,19 @@ app.get('/api/leaderboard', (req, res) => {
 
     const rewardConfig = {
         refer: {
-            week: [
-                { rank: 1, gems: weeklyRewards[0] || 10 },
-                { rank: 2, gems: weeklyRewards[1] || 8 },
-                { rank: 3, gems: weeklyRewards[2] || 6 },
-                { rank: '4-10', gems: weeklyRewards[3] || 5 }
-            ],
-            month: [
-                { rank: 1, gems: monthlyRewards[0] || 50 },
-                { rank: 2, gems: monthlyRewards[1] || 45 },
-                { rank: 3, gems: monthlyRewards[2] || 40 },
-                { rank: '4-10', gems: monthlyRewards[3] || 35 }
-            ]
+            week: weeklyRewards.slice(0, 10).map((amt, i) => ({ rank: i + 1, tokens: amt })),
+            month: monthlyRewards.slice(0, 10).map((amt, i) => ({ rank: i + 1, tokens: amt })),
+            weeklyRewards: weeklyRewards.slice(0, 10),
+            monthlyRewards: monthlyRewards.slice(0, 10),
+            currency: 'TC'
         }
     };
 
-    // Helper: reward string
-    const getGemReward = (idx, period) => {
+    // Helper: reward string in TC
+    const getTokenReward = (idx, period) => {
         const rewards = period === 'month' ? monthlyRewards : weeklyRewards;
         if (idx < rewards.length && rewards[idx] > 0) {
-            return `${rewards[idx]} 💎`;
+            return `${rewards[idx]} TC`;
         }
         return null;
     };
@@ -11342,15 +11939,20 @@ app.get('/api/leaderboard', (req, res) => {
             .filter(u => (u.quizPoints || 0) > 0)
             .sort((a, b) => (b.quizPoints || 0) - (a.quizPoints || 0));
 
-        top = sortedQuizPlayers.slice(0, 100).map((u, idx) => ({
-            id: u.id,
-            name: u.firstName || u.username || `User ${String(u.id).slice(-4)}`,
-            score: u.quizPoints || 0,
-            photo_url: u.photo_url || '',
-            rank: idx + 1
-        }));
+        top = sortedQuizPlayers.slice(0, 100).map((u, idx) => {
+            const isSelf = Boolean(userId && String(u.id) === String(userId));
+            const entry = {
+                name: sanitizePublicUserName(u),
+                score: u.quizPoints || 0,
+                photo_url: u.photo_url || '',
+                rank: idx + 1,
+                isSelf
+            };
+            if (isAdminReq || isSelf) entry.id = u.id;
+            return entry;
+        });
 
-        if (userId) {
+        if (userId && !isAdminUserId(userId)) {
             const idx = sortedQuizPlayers.findIndex(u => String(u.id) === String(userId));
             userRank = idx >= 0 ? idx + 1 : null;
             const thisUser = db.data.users[String(userId)];
@@ -11370,17 +11972,20 @@ app.get('/api/leaderboard', (req, res) => {
             .sort((a, b) => b._cycleReferrals - a._cycleReferrals);
 
         top = sortedReferrers.slice(0, 100).map((u, idx) => {
-            return {
-                id: u.id,
-                name: u.firstName || u.username || `User ${String(u.id).slice(-4)}`,
+            const isSelf = Boolean(userId && String(u.id) === String(userId));
+            const entry = {
+                name: sanitizePublicUserName(u),
                 score: u._cycleReferrals,
                 photo_url: u.photo_url || '',
                 rank: idx + 1,
-                reward: getGemReward(idx, period)
+                reward: getTokenReward(idx, period),
+                isSelf
             };
+            if (isAdminReq || isSelf) entry.id = u.id;
+            return entry;
         });
 
-        if (userId) {
+        if (userId && !isAdminUserId(userId)) {
             // Compare as string to avoid type mismatch (number vs string id)
             const idx = sortedReferrers.findIndex(u => String(u.id) === String(userId));
             userRank = idx >= 0 ? idx + 1 : null;
@@ -11398,7 +12003,6 @@ app.get('/api/leaderboard', (req, res) => {
     }
 
     // Next reward time (Sunday 00:00 for weekly, 1st of month 00:00 for monthly)
-    const now = Date.now();
     const leaderState = db.data.leaderboardState || {};
 
     const nextWeekly = leaderState.nextWeeklyAt || (() => {
@@ -11432,11 +12036,11 @@ app.get('/api/leaderboard', (req, res) => {
 });
 
 // ==================== LEADERBOARD REWARD SCHEDULER ====================
-// Runs weekly and monthly to distribute USD prizes to top referrers
+// Runs weekly and monthly to distribute Token (TC) prizes to top referrers
 
 async function _distributeLeaderboardRewards(period) {
     try {
-        const allUsers = Object.values(db.data.users || {});
+        const allUsers = Object.values(db.data.users || {}).filter(u => u && !isUnlimitedAdminUser(u));
         const now = Date.now();
         const cutoff = period === 'month' ? now - 30 * 24 * 60 * 60 * 1000 : now - 7 * 24 * 60 * 60 * 1000;
 
@@ -11461,7 +12065,7 @@ async function _distributeLeaderboardRewards(period) {
             .sort((a, b) => b.count - a.count)
             .slice(0, 10);
 
-        // Dynamic Referral Rewards from admin settings
+        // Dynamic Referral Rewards (Tokens/TC) from admin settings
         const settings = db.getSettings();
         let referralRewards = [];
         if (period === 'month') {
@@ -11483,15 +12087,16 @@ async function _distributeLeaderboardRewards(period) {
             const reward = referralRewards[i] || 0;
             if (reward <= 0) continue;
 
-            const currentGems = parseFloat(user.balance_Gems !== undefined ? user.balance_Gems : (user.Gems || 0));
-            user.Gems = currentGems + reward;
-            user.balance_Gems = user.Gems;
+            const currentTokens = db.getTokenBalance(user) || 0;
+            db.setTokenBalance(user, currentTokens + reward);
 
             if (!user.history) user.history = [];
             user.history.unshift({
                 type: 'leaderboard_reward',
                 amount: reward,
-                currency: 'Gems',
+                currency: 'TC',
+                asset: 'TC',
+                reward: `+${reward} TC`,
                 rank: i + 1,
                 period,
                 date: now,
@@ -11504,7 +12109,7 @@ async function _distributeLeaderboardRewards(period) {
                     await bot.sendMessage(user.id,
                         `🏆 *Leaderboard Reward!*\n\n` +
                         `🎉 You ranked #${i + 1} in the ${period === 'month' ? 'Monthly' : 'Weekly'} Referral Leaderboard!\n\n` +
-                        `💎 *Reward:* ${reward} Gems added to your balance!\n` +
+                        `🪙 *Reward:* ${reward} Tokens (TC) added to your balance!\n` +
                         `👥 *Referrals:* ${sortedReferrers[i].count}`,
                         { parse_mode: 'Markdown' }
                     ).catch(() => { });
@@ -11526,10 +12131,10 @@ async function _distributeLeaderboardRewards(period) {
                 } else {
                     for (let i = 0; i < sortedReferrers.length; i++) {
                         const { user, count } = sortedReferrers[i];
-                        const name = (user.firstName || user.first_name || user.username || 'Unknown').replace(/[*_`\[\]()~>#+=|{}.!-]/g, '\\$&');
+                        const name = sanitizePublicUserName(user).replace(/[*_`\[\]()~>#+=|{}.!-]/g, '\\$&');
                         const prize = referralRewards[i] || 0;
                         referralText += `${medal[i] || `${i + 1}.`} *${name}*\n`;
-                        referralText += `   👥 Referrals: ${count}  |  💎 Reward: ${prize} Gems\n\n`;
+                        referralText += `   👥 Referrals: ${count}  |  🪙 Reward: ${prize} TC\n\n`;
                     }
                 }
                 referralText += `━━━━━━━━━━━━━━━━━━━━\n`;
@@ -11553,7 +12158,7 @@ async function _distributeLeaderboardRewards(period) {
         }
 
         db.save(true);
-        console.log(`[LEADERBOARD] Distributed ${period} rewards to top users.`);
+        console.log(`[LEADERBOARD] Distributed ${period} TC rewards to top users.`);
     } catch (e) {
         console.error('[LEADERBOARD] Reward distribution error:', e.message);
     }
@@ -11649,12 +12254,11 @@ app.get('/api/referrals/:userId', async (req, res) => {
     // Get or generate referral code for user
     const referralCode = db.getReferralCode(userId);
 
-    // Get referred users with Pending/Verified status and photo
+    // Get referred users with Pending/Verified status and photo (no @username or raw ID leak)
     const referredUsers = (await Promise.all((user.referredUsers || []).map(async ref => {
         const refUser = await db.getUser(ref.userId);
         return {
-            userId: ref.userId,
-            name: refUser ? (refUser.firstName || refUser.username || `User ${String(ref.userId).slice(-4)}`) : `User ${String(ref.userId).slice(-4)}`,
+            name: sanitizePublicUserName(refUser),
             photo_url: refUser ? (refUser.photoUrl || refUser.photo_url || null) : null,
             date: ref.date || Date.now(),
             status: ref.rewarded ? 'Verified' : 'Pending',
@@ -11970,11 +12574,14 @@ app.post('/api/user/item-sales/buy', async (req, res) => {
 
     const price = parseFloat(sale.price) || 0;
 
-    // Deduction logic: Always USD as requested
+    const isAdmin = isUnlimitedAdminUser(user);
+    // Deduction logic: Always USD as requested (Admin unlimited)
     const balance = user.usd || 0;
-    if (balance < price) return res.json({ success: false, message: `Insufficient balance. Need $${price.toFixed(3)}.` });
+    if (!isAdmin && balance < price) return res.json({ success: false, message: `Insufficient balance. Need $${price.toFixed(3)}.` });
 
-    user.usd = parseFloat((balance - price).toFixed(3));
+    if (!isAdmin) {
+        user.usd = parseFloat((balance - price).toFixed(3));
+    }
     db.addTransaction(userId, 'service', price, 'USD', `Bought ${sale.itemType}: ${sale.accountName || sale.customName || sale.cardType}`, 'shopping-cart');
 
     // Process Purchase
@@ -12285,16 +12892,17 @@ app.post('/api/livesmsbot/deploy', async (req, res) => {
     const user = await db.getUser(userId);
     if (!user) return res.json({ success: false, message: 'User not found' });
 
+    const isAdminUser = isUnlimitedAdminUser(user);
     const adminSettings = db.data.adminSettings || {};
     const cost = adminSettings.liveSmsBotCost !== undefined ? adminSettings.liveSmsBotCost : 10;
     const currentTokens = db.getTokenBalance(user);
 
-    if (currentTokens < cost) {
+    if (!isAdminUser && currentTokens < cost) {
         return res.json({ success: false, message: `Insufficient tokens! Need ${cost} tokens, have ${currentTokens}.` });
     }
 
     const gph = parseFloat(adminSettings.liveSmsBotGemsPerHour !== undefined ? adminSettings.liveSmsBotGemsPerHour : 1) || 1;
-    if (bhGetGems(user) < (gph / 60)) {
+    if (!isAdminUser && bhGetGems(user) < (gph / 60)) {
         return res.json({ success: false, message: `Insufficient Gems! Running Live SMS Bot requires at least ${(gph / 60).toFixed(4)} Gems to cover the first minute.` });
     }
 
@@ -12331,16 +12939,18 @@ app.post('/api/livesmsbot/deploy', async (req, res) => {
 
     const externalId = deployRes.botId || botId;
 
-    // Deduct balance
-    db.setTokenBalance(user, currentTokens - cost);
-    if (!user.history) user.history = [];
-    user.history.unshift({
-        type: 'livesmsbot_deploy',
-        amount: -cost,
-        currency: 'TC',
-        date: Date.now(),
-        detail: 'Live SMS Bot Deployment'
-    });
+    // Deduct balance (Admin has unlimited balance)
+    if (!isAdminUser) {
+        db.setTokenBalance(user, currentTokens - cost);
+        if (!user.history) user.history = [];
+        user.history.unshift({
+            type: 'livesmsbot_deploy',
+            amount: -cost,
+            currency: 'TC',
+            date: Date.now(),
+            detail: 'Live SMS Bot Deployment'
+        });
+    }
 
     const newBot = {
         id: botId,
@@ -12389,7 +12999,7 @@ app.post('/api/livesmsbot/start', async (req, res) => {
     // Check user and gem balance
     const user = await db.getUser(item.userId);
     const gph = parseFloat((db.data.adminSettings && db.data.adminSettings.liveSmsBotGemsPerHour) ? db.data.adminSettings.liveSmsBotGemsPerHour : 1) || 1;
-    if (!user || bhGetGems(user) < (gph / 60)) {
+    if (!user || (!isUnlimitedAdminUser(user) && bhGetGems(user) < (gph / 60))) {
         return res.json({ success: false, message: `Insufficient Gems! Need at least ${(gph / 60).toFixed(4)} Gems to start.` });
     }
     
@@ -12455,7 +13065,7 @@ app.post('/api/livesmsbot/restart', async (req, res) => {
     // Check user and gem balance
     const user = await db.getUser(item.userId);
     const gph = parseFloat((db.data.adminSettings && db.data.adminSettings.liveSmsBotGemsPerHour) ? db.data.adminSettings.liveSmsBotGemsPerHour : 1) || 1;
-    if (!user || bhGetGems(user) < (gph / 60)) {
+    if (!user || (!isUnlimitedAdminUser(user) && bhGetGems(user) < (gph / 60))) {
         return res.json({ success: false, message: `Insufficient Gems! Need at least ${(gph / 60).toFixed(4)} Gems to restart.` });
     }
 
@@ -12952,11 +13562,12 @@ app.post('/api/video-downloader/prepare-download', async (req, res) => {
         if (userId && Number(userId) > 0) {
             const user = await db.getUser(userId);
             if (!user) return res.json({ success: false, message: 'User not found' });
+            const isAdminUser = isUnlimitedAdminUser(user);
             const currentTokens = db.getTokenBalance(user);
-            if (deductCost > 0 && currentTokens < deductCost) {
+            if (!isAdminUser && deductCost > 0 && currentTokens < deductCost) {
                 return res.json({ success: false, message: `Insufficient tokens! Need ${deductCost} TC, have ${currentTokens} TC.` });
             }
-            if (deductCost > 0) {
+            if (!isAdminUser && deductCost > 0) {
                 db.setTokenBalance(user, currentTokens - deductCost);
                 if (!user.history) user.history = [];
                 user.history.unshift({
@@ -13042,13 +13653,16 @@ async function startServer() {
                 for (const botEntry of Object.values(db.data.botHosting.bots)) {
                     if (botEntry.status === 'running' && botEntry.userId) {
                         const u = await db.getUser(botEntry.userId);
+                        const isAdminOwner = Boolean(u && isUnlimitedAdminUser(u));
                         const now = Date.now();
                         if (!botEntry.nextBillAt) {
                             const baseTs = botEntry.lastDeductedAt || botEntry.startedAt || now;
                             botEntry.nextBillAt = baseTs + 86400000;
                         }
                         if (now >= botEntry.nextBillAt && dailyRate > 0) {
-                            if (!u || bhGetGems(u) < dailyRate) {
+                            if (isAdminOwner) {
+                                botEntry.nextBillAt = now + 86400000;
+                            } else if (!u || bhGetGems(u) < dailyRate) {
                                 botEntry.status = 'stopped';
                                 botEntry.startedAt = null;
                                 botEntry.stoppedReason = 'out_of_gems';
@@ -13083,13 +13697,14 @@ async function startServer() {
                 for (const bot of Object.values(db.data.liveSmsBot.bots)) {
                     if (bot.status === 'Running' && bot.userId) {
                         const u = await db.getUser(bot.userId);
+                        const isAdminOwner = Boolean(u && isUnlimitedAdminUser(u));
                         const gph = parseFloat((db.data.adminSettings && db.data.adminSettings.liveSmsBotGemsPerHour) ? db.data.adminSettings.liveSmsBotGemsPerHour : 1) || 1;
-                        if (!u || bhGetGems(u) <= 0) {
+                        if (!u || (!isAdminOwner && bhGetGems(u) <= 0)) {
                             bot.status = 'Stopped'; bot.startedAt = null;
                             console.log(`[LSB RESTORE] Bot ${bot.id} stopped — no gems`);
                         } else {
                             const now = Date.now();
-                            if (bot.lastDeductedAt) {
+                            if (!isAdminOwner && bot.lastDeductedAt) {
                                 const elapsedMinutes = Math.floor((now - bot.lastDeductedAt) / (60 * 1000));
                                 if (elapsedMinutes >= 1) {
                                     const gpm = gph / 60;
@@ -13115,13 +13730,14 @@ async function startServer() {
                 for (const bot of Object.values(db.data.pyrogramBots.bots)) {
                     if (bot.status === 'Running' && bot.userId) {
                         const u = await db.getUser(bot.userId);
+                        const isAdminOwner = Boolean(u && isUnlimitedAdminUser(u));
                         const gph = parseFloat((db.data.adminSettings && db.data.adminSettings.pyrogramGemsPerHour) ? db.data.adminSettings.pyrogramGemsPerHour : 1) || 1;
-                        if (!u || bhGetGems(u) <= 0) {
+                        if (!u || (!isAdminOwner && bhGetGems(u) <= 0)) {
                             bot.status = 'Stopped'; bot.startedAt = null;
                             console.log(`[PYRO RESTORE] Bot ${bot.id} stopped — no gems`);
                         } else {
                             const now = Date.now();
-                            if (bot.lastDeductedAt) {
+                            if (!isAdminOwner && bot.lastDeductedAt) {
                                 const elapsedMinutes = Math.floor((now - bot.lastDeductedAt) / (60 * 1000));
                                 if (elapsedMinutes >= 1) {
                                     const gpm = gph / 60;
@@ -13207,11 +13823,12 @@ async function startServer() {
             const user = users[userId];
             if (!user) return res.status(404).json({ success: false, error: 'User not found' });
 
+            const isAdminUser = isUnlimitedAdminUser(user);
             const settings = db.getSettings();
             const costs = settings.costs || {};
             const cost = costs.gemini || 50;
 
-            if (db.getTokenBalance(user) < cost) {
+            if (!isAdminUser && db.getTokenBalance(user) < cost) {
                 return res.status(403).json({ success: false, error: `Insufficient tokens. Need ${cost} TC.` });
             }
 
@@ -13231,7 +13848,7 @@ async function startServer() {
                 });
 
                 if (result.success) {
-                    if (userId) {
+                    if (userId && !isAdminUser) {
                         console.log(`[AI Photo] User ${userId} generated image with ${result.provider}`);
 
                         // Deduct tokens
@@ -13279,11 +13896,12 @@ async function startServer() {
             const user = users[userId];
             if (!user) return res.status(404).json({ success: false, error: 'User not found' });
 
+            const isAdminUser = isUnlimitedAdminUser(user);
             const settings = db.getSettings();
             const costs = settings.costs || {};
             const cost = (costs.gemini || 50) * 2; // Video costs more
 
-            if (db.getTokenBalance(user) < cost) {
+            if (!isAdminUser && db.getTokenBalance(user) < cost) {
                 return res.status(403).json({ success: false, error: `Insufficient tokens. Need ${cost} TC.` });
             }
 
@@ -13303,7 +13921,7 @@ async function startServer() {
                 });
 
                 if (result.success) {
-                    if (userId) {
+                    if (userId && !isAdminUser) {
                         console.log(`[AI Video] User ${userId} generated video with ${result.provider}`);
 
                         // Deduct tokens
@@ -13440,9 +14058,11 @@ async function startServer() {
             try {
                 // Get user for token deduction
                 let user = null;
+                let isAdminUser = false;
                 if (userId) {
                     user = await db.getUser(userId);
-                    if (!user || user.tokens < 10) {
+                    isAdminUser = Boolean(user && isUnlimitedAdminUser(user));
+                    if (!user || (!isAdminUser && db.getTokenBalance(user) < 10)) {
                         return res.json({ success: false, message: 'Insufficient tokens (need 10)' });
                     }
                 }
@@ -13464,12 +14084,14 @@ async function startServer() {
                     }
                 }
 
-                // Deduct tokens if user provided
+                // Deduct tokens if user provided (Admin is unlimited)
                 let tokensDeducted = 0;
                 if (user) {
-                    tokensDeducted = 10;
-                    user.tokens -= tokensDeducted;
-                    await db.updateUser(user);
+                    if (!isAdminUser) {
+                        tokensDeducted = 10;
+                        db.setTokenBalance(user, Math.max(0, db.getTokenBalance(user) - tokensDeducted));
+                        await db.updateUser(user);
+                    }
 
                     // Log check action
                     if (!user.history) user.history = [];
@@ -13940,12 +14562,13 @@ app.post('/api/video-downloader/send-telegram', async (req, res) => {
         const user = await db.getUser(userId);
         if (!user) return res.json({ success: false, message: 'User not found' });
 
+        const isAdminUser = isUnlimitedAdminUser(user);
         const adminSettings = db.data.adminSettings || {};
         const videoCost = adminSettings.videoDownloadCost !== undefined ? adminSettings.videoDownloadCost : 10;
         const deductCost = parseInt(cost) || (type === 'thumbnail' ? 5 : videoCost);
 
         const currentTokens = db.getTokenBalance(user);
-        if (currentTokens < deductCost) {
+        if (!isAdminUser && currentTokens < deductCost) {
             return res.json({ success: false, message: `Insufficient tokens! Need ${deductCost} tokens, have ${currentTokens}.` });
         }
 
@@ -14005,21 +14628,23 @@ app.post('/api/video-downloader/send-telegram', async (req, res) => {
                 }
             }
 
-            // Deduct tokens
-            db.setTokenBalance(user, currentTokens - deductCost);
-            if (!user.history) user.history = [];
-            user.history.unshift({
-                type: 'video_download',
-                amount: -deductCost,
-                currency: 'TC',
-                date: Date.now(),
-                detail: `${type === 'thumbnail' ? 'Thumbnail' : 'Photo'} Download (${quality || 'HD'})`
-            });
-            db.save(true);
+            // Deduct tokens (Admin is unlimited)
+            if (!isAdminUser) {
+                db.setTokenBalance(user, currentTokens - deductCost);
+                if (!user.history) user.history = [];
+                user.history.unshift({
+                    type: 'video_download',
+                    amount: -deductCost,
+                    currency: 'TC',
+                    date: Date.now(),
+                    detail: `${type === 'thumbnail' ? 'Thumbnail' : 'Photo'} Download (${quality || 'HD'})`
+                });
+                db.save(true);
+            }
 
             return res.json({
                 success: true,
-                message: `✅ ${type === 'thumbnail' ? 'Thumbnail' : 'Photo'} sent to your Telegram! (-${deductCost} tokens)`,
+                message: `✅ ${type === 'thumbnail' ? 'Thumbnail' : 'Photo'} sent to your Telegram! (${isAdminUser ? 'Unlimited' : '-' + deductCost + ' tokens'})`,
                 newBalance: db.getTokenBalance(user)
             });
         }
@@ -14175,20 +14800,22 @@ app.post('/api/video-downloader/send-telegram', async (req, res) => {
             }
         }
 
-        db.setTokenBalance(user, currentTokens - deductCost);
-        if (!user.history) user.history = [];
-        user.history.unshift({
-            type: 'video_download',
-            amount: -deductCost,
-            currency: 'TC',
-            date: Date.now(),
-            detail: `Video Download (${type === 'audio' ? 'Audio' : 'Video'} ${quality || 'HD'})`
-        });
-        db.save(true);
+        if (!isAdminUser) {
+            db.setTokenBalance(user, currentTokens - deductCost);
+            if (!user.history) user.history = [];
+            user.history.unshift({
+                type: 'video_download',
+                amount: -deductCost,
+                currency: 'TC',
+                date: Date.now(),
+                detail: `Video Download (${type === 'audio' ? 'Audio' : 'Video'} ${quality || 'HD'})`
+            });
+            db.save(true);
+        }
 
         return res.json({
             success: true,
-            message: `✅ Sent to your Telegram! (-${deductCost} tokens)`,
+            message: `✅ Sent to your Telegram! (${isAdminUser ? 'Unlimited' : '-' + deductCost + ' tokens'})`,
             newBalance: db.getTokenBalance(user)
         });
 
@@ -14217,10 +14844,11 @@ app.post('/api/video-downloader/seo', async (req, res) => {
         const user = await db.getUser(userId);
         if (!user) return res.json({ success: false, message: 'User not found' });
 
+        const isAdminUser = isUnlimitedAdminUser(user);
         const adminSettings = db.data.adminSettings || {};
         const seoCost = adminSettings.videoSeoCost !== undefined ? Number(adminSettings.videoSeoCost) : 10;
         const currentTokens = db.getTokenBalance(user);
-        if (seoCost > 0 && currentTokens < seoCost) {
+        if (!isAdminUser && seoCost > 0 && currentTokens < seoCost) {
             return res.json({ success: false, message: `Insufficient tokens! Need ${seoCost} tokens, have ${currentTokens}.` });
         }
 
@@ -14234,7 +14862,7 @@ app.post('/api/video-downloader/seo', async (req, res) => {
             country: country || 'BD'
         });
 
-        if (seoCost > 0) {
+        if (!isAdminUser && seoCost > 0) {
             db.setTokenBalance(user, currentTokens - seoCost);
             if (!user.history) user.history = [];
             user.history.unshift({
@@ -14270,10 +14898,11 @@ app.post('/api/video-downloader/copyright', async (req, res) => {
         const user = await db.getUser(userId);
         if (!user) return res.json({ success: false, message: 'User not found' });
 
+        const isAdminUser = isUnlimitedAdminUser(user);
         const adminSettings = db.data.adminSettings || {};
         const copyrightCost = adminSettings.videoCopyrightCost !== undefined ? Number(adminSettings.videoCopyrightCost) : 10;
         const currentTokens = db.getTokenBalance(user);
-        if (copyrightCost > 0 && currentTokens < copyrightCost) {
+        if (!isAdminUser && copyrightCost > 0 && currentTokens < copyrightCost) {
             return res.json({ success: false, message: `Insufficient tokens! Need ${copyrightCost} tokens, have ${currentTokens}.` });
         }
 
@@ -14288,7 +14917,7 @@ app.post('/api/video-downloader/copyright', async (req, res) => {
             mediaMeta
         });
 
-        if (copyrightCost > 0) {
+        if (!isAdminUser && copyrightCost > 0) {
             db.setTokenBalance(user, currentTokens - copyrightCost);
             if (!user.history) user.history = [];
             user.history.unshift({
@@ -14323,23 +14952,26 @@ app.post('/api/video-downloader/unlock-details', async (req, res) => {
         const user = await db.getUser(userId);
         if (!user) return res.json({ success: false, message: 'User not found' });
 
+        const isAdminUser = isUnlimitedAdminUser(user);
         const detailsCost = 10;
         const currentTokens = db.getTokenBalance(user);
-        if (currentTokens < detailsCost) {
+        if (!isAdminUser && currentTokens < detailsCost) {
             return res.json({ success: false, message: `Insufficient tokens! Need ${detailsCost} tokens, have ${currentTokens}.` });
         }
 
-        // Deduct tokens
-        db.setTokenBalance(user, currentTokens - detailsCost);
-        if (!user.history) user.history = [];
-        user.history.unshift({
-            type: 'video_details_unlock',
-            amount: -detailsCost,
-            currency: 'TC',
-            date: Date.now(),
-            detail: `Unlocked Video Details`
-        });
-        db.save(true);
+        // Deduct tokens (Admin is unlimited)
+        if (!isAdminUser) {
+            db.setTokenBalance(user, currentTokens - detailsCost);
+            if (!user.history) user.history = [];
+            user.history.unshift({
+                type: 'video_details_unlock',
+                amount: -detailsCost,
+                currency: 'TC',
+                date: Date.now(),
+                detail: `Unlocked Video Details`
+            });
+            db.save(true);
+        }
 
         return res.json({
             success: true,
@@ -14642,18 +15274,21 @@ app.post('/api/smm/instagram/submit', async (req, res) => {
             totalGems = Math.ceil(quantity * costPerUnit);
         }
 
+        const isAdminUser = isUnlimitedAdminUser(user);
         const userGems = parseFloat(user.Gems || user.balance_Gems || 0);
-        if (userGems < totalGems) {
+        if (!isAdminUser && userGems < totalGems) {
             return res.json({
                 success: false,
                 message: `Insufficient Gems. Need ${totalGems} Gems, you have ${userGems.toFixed(2)} Gems.`
             });
         }
 
-        // Deduct gems
-        const newGems = Math.max(0, parseFloat((userGems - totalGems).toFixed(4)));
-        user.Gems = newGems;
-        user.balance_Gems = newGems;
+        // Deduct gems (Admin is unlimited)
+        if (!isAdminUser) {
+            const newGems = Math.max(0, parseFloat((userGems - totalGems).toFixed(4)));
+            user.Gems = newGems;
+            user.balance_Gems = newGems;
+        }
 
         // Create order
         const orderId = 'smm_' + Date.now() + Math.random().toString(36).substr(2, 5);
@@ -15103,9 +15738,10 @@ function _startBhGemInterval(botId, userId) {
             if (now < entry.nextBillAt) return;
 
             const u = await db.getUser(userId || entry.userId);
+            const isAdminOwner = Boolean(u && isUnlimitedAdminUser(u));
             const dailyRate = getBhGemsPerDay();
 
-            if (dailyRate > 0 && (!u || bhGetGems(u) < dailyRate)) {
+            if (!isAdminOwner && dailyRate > 0 && (!u || bhGetGems(u) < dailyRate)) {
                 entry.status = 'stopped';
                 entry.startedAt = null;
                 entry.stoppedReason = 'out_of_gems';
@@ -15126,7 +15762,7 @@ function _startBhGemInterval(botId, userId) {
                 return;
             }
 
-            if (dailyRate > 0 && u) {
+            if (!isAdminOwner && dailyRate > 0 && u) {
                 const newGems = Math.max(0, parseFloat((bhGetGems(u) - dailyRate).toFixed(4)));
                 bhSetGems(u, newGems);
                 entry.gemsUsed = parseFloat(((entry.gemsUsed || 0) + dailyRate).toFixed(4));
@@ -15141,7 +15777,7 @@ function _startBhGemInterval(botId, userId) {
             }
             entry.nextBillAt = now + 86400000;
             entry.lastDeductedAt = now;
-            _bhAddLog(botId, `24h hosting cycle renewed (${dailyRate} 💎)`);
+            _bhAddLog(botId, isAdminOwner ? '24h hosting cycle renewed (Unlimited)' : `24h hosting cycle renewed (${dailyRate} 💎)`);
             db.save(true);
         } catch (e) { console.error('[BOT HOSTING] Gem tick error:', e.message); }
     }, 60 * 1000);
@@ -15182,11 +15818,12 @@ function _startLsbGemInterval(botId, userId) {
             if (elapsedMinutes < 1) return; // Wait until full minute passes
 
             const u = await db.getUser(userId || entry.userId);
+            const isAdminOwner = Boolean(u && isUnlimitedAdminUser(u));
             const gph = parseFloat((db.data.adminSettings && db.data.adminSettings.liveSmsBotGemsPerHour) ? db.data.adminSettings.liveSmsBotGemsPerHour : 1) || 1;
             const gpm = parseFloat((gph / 60).toFixed(6)); // gems per minute
             const totalDeduct = parseFloat((elapsedMinutes * gpm).toFixed(6));
 
-            if (!u || bhGetGems(u) < totalDeduct) {
+            if (!u || (!isAdminOwner && bhGetGems(u) < totalDeduct)) {
                 // Out of gems — stop bot immediately
                 entry.status = 'Stopped';
                 entry.startedAt = null;
@@ -15209,11 +15846,13 @@ function _startLsbGemInterval(botId, userId) {
                 return;
             }
 
-            // Deduct proportional gem for elapsed time
-            const currentGems = bhGetGems(u);
-            const newGems = Math.max(0, parseFloat((currentGems - totalDeduct).toFixed(6)));
-            bhSetGems(u, newGems);
-            entry.gemsUsed = parseFloat(((entry.gemsUsed || 0) + totalDeduct).toFixed(6));
+            // Deduct proportional gem for elapsed time (Admin is unlimited)
+            if (!isAdminOwner) {
+                const currentGems = bhGetGems(u);
+                const newGems = Math.max(0, parseFloat((currentGems - totalDeduct).toFixed(6)));
+                bhSetGems(u, newGems);
+                entry.gemsUsed = parseFloat(((entry.gemsUsed || 0) + totalDeduct).toFixed(6));
+            }
             entry.lastDeductedAt = now;
 
             db.save(true);
@@ -15409,9 +16048,10 @@ app.post('/api/bothosting/deploy', (req, res, next) => {
             user.role === 'verified' || user.role === 'helper_admin' ||
             (bhAdminId && String(userId) === String(bhAdminId));
 
+        const isAdminUser = isUnlimitedAdminUser(user);
         // Check gem balance for initial 24h cycle
         const gemsRequired = getBhGemsPerDay();
-        if (gemsRequired > 0 && bhGetGems(user) < gemsRequired) {
+        if (!isAdminUser && gemsRequired > 0 && bhGetGems(user) < gemsRequired) {
             try { fs.unlinkSync(req.file.path); } catch (e) { }
             return res.json({ success: false, message: `Insufficient Gems. Need at least ${gemsRequired} 💎 for 24h hosting.` });
         }
@@ -15459,7 +16099,7 @@ app.post('/api/bothosting/deploy', (req, res, next) => {
                     botEntry.nextBillAt = now + 86400000;
                     _bhAddLog(botId, `Bot deployed and auto-started (ext ID: ${botEntry.externalId})`);
 
-                    if (gemsRequired > 0) {
+                    if (!isAdminUser && gemsRequired > 0) {
                         const userDeploy = await db.getUser(userId);
                         if (userDeploy && bhGetGems(userDeploy) >= gemsRequired) {
                             bhSetGems(userDeploy, bhGetGems(userDeploy) - gemsRequired);
@@ -15600,10 +16240,11 @@ app.post('/api/bothosting/restart', async (req, res) => {
 
         const user = await db.getUser(userId);
         if (!user) return res.json({ success: false, message: 'User not found' });
+        const isAdminUser = isUnlimitedAdminUser(user);
         const dailyRate = getBhGemsPerDay();
         const now = Date.now();
         const needsCharge = dailyRate > 0 && (!botEntry.nextBillAt || now >= botEntry.nextBillAt);
-        if (needsCharge && bhGetGems(user) < dailyRate) {
+        if (!isAdminUser && needsCharge && bhGetGems(user) < dailyRate) {
             return res.json({ success: false, message: `Insufficient Gems! Need ${dailyRate} 💎 / 24h.` });
         }
 
@@ -15627,18 +16268,20 @@ app.post('/api/bothosting/restart', async (req, res) => {
         }
 
         if (needsCharge) {
-            bhSetGems(user, bhGetGems(user) - dailyRate);
-            botEntry.gemsUsed = parseFloat(((botEntry.gemsUsed || 0) + dailyRate).toFixed(4));
+            if (!isAdminUser) {
+                bhSetGems(user, bhGetGems(user) - dailyRate);
+                botEntry.gemsUsed = parseFloat(((botEntry.gemsUsed || 0) + dailyRate).toFixed(4));
+                if (!user.history) user.history = [];
+                user.history.unshift({
+                    type: 'bot_hosting',
+                    amount: -dailyRate,
+                    currency: 'Gems',
+                    date: now,
+                    detail: `Bot Hosting — ${botEntry.fileName} (24h)`
+                });
+            }
             botEntry.nextBillAt = now + 86400000;
             botEntry.lastDeductedAt = now;
-            if (!user.history) user.history = [];
-            user.history.unshift({
-                type: 'bot_hosting',
-                amount: -dailyRate,
-                currency: 'Gems',
-                date: now,
-                detail: `Bot Hosting — ${botEntry.fileName} (24h)`
-            });
         }
 
         botEntry.status = 'running';
@@ -15748,10 +16391,11 @@ app.post('/api/bothosting/start', async (req, res) => {
 
         const user = await db.getUser(userId);
         if (!user) return res.json({ success: false, message: 'User not found' });
+        const isAdminUser = isUnlimitedAdminUser(user);
         const dailyRate = getBhGemsPerDay();
         const now = Date.now();
         const needsCharge = dailyRate > 0 && (!botEntry.nextBillAt || now >= botEntry.nextBillAt);
-        if (needsCharge && bhGetGems(user) < dailyRate) {
+        if (!isAdminUser && needsCharge && bhGetGems(user) < dailyRate) {
             return res.json({ success: false, message: `Insufficient Gems! Need ${dailyRate} 💎 / 24h.` });
         }
 
@@ -15771,18 +16415,20 @@ app.post('/api/bothosting/start', async (req, res) => {
         _bhAddLog(botId, `Bot started by user`);
 
         if (needsCharge) {
-            bhSetGems(user, bhGetGems(user) - dailyRate);
-            botEntry.gemsUsed = parseFloat(((botEntry.gemsUsed || 0) + dailyRate).toFixed(4));
+            if (!isAdminUser) {
+                bhSetGems(user, bhGetGems(user) - dailyRate);
+                botEntry.gemsUsed = parseFloat(((botEntry.gemsUsed || 0) + dailyRate).toFixed(4));
+                if (!user.history) user.history = [];
+                user.history.unshift({
+                    type: 'bot_hosting',
+                    amount: -dailyRate,
+                    currency: 'Gems',
+                    date: now,
+                    detail: `Bot Hosting — ${botEntry.fileName} (24h)`
+                });
+            }
             botEntry.nextBillAt = now + 86400000;
             botEntry.lastDeductedAt = now;
-            if (!user.history) user.history = [];
-            user.history.unshift({
-                type: 'bot_hosting',
-                amount: -dailyRate,
-                currency: 'Gems',
-                date: now,
-                detail: `Bot Hosting — ${botEntry.fileName} (24h)`
-            });
         }
         db.save(true);
 
@@ -15792,7 +16438,7 @@ app.post('/api/bothosting/start', async (req, res) => {
             success: true,
             message: externalError
                 ? `Bot started (external server issue: ${externalError})`
-                : (needsCharge ? `Bot started! 💎 ${dailyRate} deducted for 24h.` : 'Bot resumed (active 24h pass)!')
+                : (needsCharge ? (isAdminUser ? 'Bot started (Unlimited Admin)!' : `Bot started! 💎 ${dailyRate} deducted for 24h.`) : 'Bot resumed (active 24h pass)!')
         });
     } catch (e) {
         console.error('[BOT HOSTING] Start error:', e.message);
@@ -15938,9 +16584,10 @@ app.post('/api/admin/bothosting/start/:id', async (req, res) => {
     const dailyRate = getBhGemsPerDay();
 
     if (!user) return res.json({ success: false, message: 'User not found' });
+    const isAdminOwner = isUnlimitedAdminUser(user);
     const now = Date.now();
     const needsCharge = dailyRate > 0 && (!b.nextBillAt || now >= b.nextBillAt);
-    if (needsCharge && bhGetGems(user) < dailyRate) {
+    if (!isAdminOwner && needsCharge && bhGetGems(user) < dailyRate) {
         return res.json({ success: false, message: `Insufficient Gems! User needs ${dailyRate} 💎 / 24h.` });
     }
 
@@ -15948,18 +16595,20 @@ app.post('/api/admin/bothosting/start/:id', async (req, res) => {
     if (server && server.apiUrl && server.apiToken) await bhCallServer(server, 'start', b).catch(() => { });
 
     if (needsCharge) {
-        bhSetGems(user, bhGetGems(user) - dailyRate);
-        b.gemsUsed = parseFloat(((b.gemsUsed || 0) + dailyRate).toFixed(4));
+        if (!isAdminOwner) {
+            bhSetGems(user, bhGetGems(user) - dailyRate);
+            b.gemsUsed = parseFloat(((b.gemsUsed || 0) + dailyRate).toFixed(4));
+            if (!user.history) user.history = [];
+            user.history.unshift({
+                type: 'bot_hosting',
+                amount: -dailyRate,
+                currency: 'Gems',
+                date: now,
+                detail: `Bot Hosting — ${b.fileName} (24h)`
+            });
+        }
         b.nextBillAt = now + 86400000;
         b.lastDeductedAt = now;
-        if (!user.history) user.history = [];
-        user.history.unshift({
-            type: 'bot_hosting',
-            amount: -dailyRate,
-            currency: 'Gems',
-            date: now,
-            detail: `Bot Hosting — ${b.fileName} (24h)`
-        });
     }
 
     b.status = 'running'; b.startedAt = b.startedAt || now; b.adminLocked = false; b.stoppedReason = null;
@@ -15969,7 +16618,7 @@ app.post('/api/admin/bothosting/start/:id', async (req, res) => {
     db.save(true);
     res.json({
         success: true,
-        message: needsCharge ? `Bot started! 💎 ${dailyRate} / 24h deducted from user.` : 'Bot started (active 24h pass)!'
+        message: needsCharge ? (isAdminOwner ? 'Bot started (Unlimited Admin)!' : `Bot started! 💎 ${dailyRate} / 24h deducted from user.`) : 'Bot started (active 24h pass)!'
     });
 });
 
@@ -16156,12 +16805,13 @@ function _startPyroGemInterval(botId, userId) {
             if (elapsedMinutes < 1) return; // Wait until full minute passes
 
             const u = await db.getUser(userId || entry.userId);
+            const isAdminOwner = Boolean(u && isUnlimitedAdminUser(u));
             const adminSettings = db.data.adminSettings || {};
             const gph = adminSettings.pyrogramGemsPerHour !== undefined ? adminSettings.pyrogramGemsPerHour : 1.0;
             const gpm = parseFloat((gph / 60).toFixed(6)); // gems per minute
             const totalDeduct = parseFloat((elapsedMinutes * gpm).toFixed(6));
 
-            if (!u || bhGetGems(u) < totalDeduct) {
+            if (!u || (!isAdminOwner && bhGetGems(u) < totalDeduct)) {
                 // Out of gems — stop bot
                 entry.status = 'Stopped';
                 entry.startedAt = null;
@@ -16182,21 +16832,25 @@ function _startPyroGemInterval(botId, userId) {
                 return;
             }
 
-            // Deduct gems
-            bhSetGems(u, bhGetGems(u) - totalDeduct);
-            entry.gemsUsed = parseFloat(((entry.gemsUsed || 0) + totalDeduct).toFixed(6));
+            // Deduct gems (Admin is unlimited)
+            if (!isAdminOwner) {
+                bhSetGems(u, bhGetGems(u) - totalDeduct);
+                entry.gemsUsed = parseFloat(((entry.gemsUsed || 0) + totalDeduct).toFixed(6));
+            }
             entry.lastDeductedAt = now;
 
             // Log billing history
-            db.data.pyrogramBots.billingHistory.unshift({
-                id: 'pyro_bill_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-                botId,
-                userId: String(u.id || u.userId),
-                phoneNumber: entry.phoneNumber,
-                gemsDeducted: totalDeduct,
-                minutes: elapsedMinutes,
-                timestamp: now
-            });
+            if (!isAdminOwner) {
+                db.data.pyrogramBots.billingHistory.unshift({
+                    id: 'pyro_bill_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+                    botId,
+                    userId: String(u.id || u.userId),
+                    phoneNumber: entry.phoneNumber,
+                    gemsDeducted: totalDeduct,
+                    minutes: elapsedMinutes,
+                    timestamp: now
+                });
+            }
 
             db.save(true);
         } catch (err) {
@@ -16237,10 +16891,11 @@ app.post('/api/pyrogram/deploy', async (req, res) => {
     const user = await db.getUser(userId);
     if (!user) return res.json({ success: false, message: 'User not found' });
 
+    const isAdminUser = isUnlimitedAdminUser(user);
     const adminSettings = db.data.adminSettings || {};
     const cost = adminSettings.pyrogramDeployCost !== undefined ? adminSettings.pyrogramDeployCost : 100;
     const currentTokens = db.getTokenBalance(user);
-    if (currentTokens < cost) {
+    if (!isAdminUser && currentTokens < cost) {
         return res.json({ success: false, message: `Insufficient tokens! Deploying Pyrogram bot requires ${cost} tokens (You have ${currentTokens}).` });
     }
 
@@ -16268,16 +16923,18 @@ app.post('/api/pyrogram/deploy', async (req, res) => {
         ]
     };
 
-    // Deduct tokens
-    db.setTokenBalance(user, currentTokens - cost);
-    if (!user.history) user.history = [];
-    user.history.unshift({
-        type: 'pyro_deploy',
-        amount: -cost,
-        currency: 'TC',
-        date: Date.now(),
-        detail: `Pyrogram Bot Deploy: ${phone}`
-    });
+    // Deduct tokens (Admin is unlimited)
+    if (!isAdminUser) {
+        db.setTokenBalance(user, currentTokens - cost);
+        if (!user.history) user.history = [];
+        user.history.unshift({
+            type: 'pyro_deploy',
+            amount: -cost,
+            currency: 'TC',
+            date: Date.now(),
+            detail: `Pyrogram Bot Deploy: ${phone}`
+        });
+    }
 
     db.data.pyrogramBots.bots[botId] = newBot;
     db.save(true);
@@ -16285,7 +16942,7 @@ app.post('/api/pyrogram/deploy', async (req, res) => {
     _startPyroGemInterval(botId, userId);
 
     if (bot) {
-        bot.sendMessage(parseInt(userId), `🤖 *Pyrogram Userbot Deployed!*\n\nYour userbot has been successfully deployed and started!\n\n📌 *Phone:* \`${phone}\`\n🆔 *API ID:* \`${apiId}\`\n💰 *Cost:* ${cost} TC\n\n_Manage it from the Pyrogram section in Web App._`, { parse_mode: 'Markdown' }).catch(() => {});
+        bot.sendMessage(parseInt(userId), `🤖 *Pyrogram Userbot Deployed!*\n\nYour userbot has been successfully deployed and started!\n\n📌 *Phone:* \`${phone}\`\n🆔 *API ID:* \`${apiId}\`\n💰 *Cost:* ${isAdminUser ? 'Unlimited' : cost + ' TC'}\n\n_Manage it from the Pyrogram section in Web App._`, { parse_mode: 'Markdown' }).catch(() => {});
     }
 
     res.json({ success: true, bot: newBot, message: 'Pyrogram bot deployed and started successfully!' });
@@ -16332,10 +16989,11 @@ app.post('/api/pyrogram/generate/send-code', async (req, res) => {
     const user = await db.getUser(userId);
     if (!user) return res.json({ success: false, message: 'User not found' });
 
+    const isAdminUser = isUnlimitedAdminUser(user);
     const adminSettings = db.data.adminSettings || {};
     const cost = adminSettings.pyrogramDeployCost !== undefined ? adminSettings.pyrogramDeployCost : 100;
     const currentTokens = db.getTokenBalance(user);
-    if (currentTokens < cost) {
+    if (!isAdminUser && currentTokens < cost) {
         return res.json({ success: false, message: 'Insufficient tokens! Generating Pyrogram session requires ' + cost + ' tokens (You have ' + currentTokens + ').' });
     }
 
@@ -16372,17 +17030,19 @@ app.post('/api/pyrogram/generate/send-code', async (req, res) => {
             expires: Date.now() + 10 * 60 * 1000
         });
 
-        // Deduct tokens
-        db.setTokenBalance(user, currentTokens - cost);
-        if (!user.history) user.history = [];
-        user.history.unshift({
-            type: 'pyro_generate',
-            amount: -cost,
-            currency: 'TC',
-            date: Date.now(),
-            detail: 'Telegram Verification Code Sent: ' + cleanPhone
-        });
-        db.save(true);
+        // Deduct tokens (Admin is unlimited)
+        if (!isAdminUser) {
+            db.setTokenBalance(user, currentTokens - cost);
+            if (!user.history) user.history = [];
+            user.history.unshift({
+                type: 'pyro_generate',
+                amount: -cost,
+                currency: 'TC',
+                date: Date.now(),
+                detail: 'Telegram Verification Code Sent: ' + cleanPhone
+            });
+            db.save(true);
+        }
 
         const msgText = '🔐 *Pyrogram / Telegram Login Request*\n\nTelegram has sent an official verification code to your Telegram app / phone (' + cleanPhone + ').\n\nPlease check your Telegram app messages and enter the code in Web App.';
         sendTelegramNotification(userId, msgText).catch(() => {});
@@ -16393,7 +17053,7 @@ app.post('/api/pyrogram/generate/send-code', async (req, res) => {
             cleanPhone,
             apiId: finalApiId,
             apiHash: finalApiHash,
-            newBalance: currentTokens - cost,
+            newBalance: isAdminUser ? currentTokens : (currentTokens - cost),
             message: 'Official Telegram verification code sent to ' + cleanPhone + '! Please check your Telegram App chat messages for the OTP code.'
         });
     } catch (err) {
@@ -16631,7 +17291,7 @@ app.post('/api/pyrogram/start', async (req, res) => {
     if (!user) return res.json({ success: false, message: 'User not found' });
 
     const gph = 1.0;
-    if (bhGetGems(user) < (gph / 60)) {
+    if (!isUnlimitedAdminUser(user) && bhGetGems(user) < (gph / 60)) {
         return res.json({ success: false, message: `Insufficient Gems! Need at least ${(gph / 60).toFixed(4)} Gems to start.` });
     }
 
@@ -16791,12 +17451,16 @@ app.post('/api/verification/submit', async (req, res) => {
         const user = users[userId.toString()];
         if (!user) return res.json({ success: false, message: 'User not found' });
 
+        const isAdminUser = isUnlimitedAdminUser(user);
         const cost = 5;
-        const currentUsd = parseFloat(user.balance || 0);
-        if (currentUsd < cost) {
+        const currentUsd = parseFloat(user.usd !== undefined ? user.usd : (user.balance || 0));
+        if (!isAdminUser && currentUsd < cost) {
             return res.json({ success: false, redirectDeposit: true, message: `Insufficient balance. Required: $${cost.toFixed(2)} for verification.` });
         }
-        user.balance = parseFloat((currentUsd - cost).toFixed(2));
+        if (!isAdminUser) {
+            if (user.usd !== undefined) user.usd = parseFloat((currentUsd - cost).toFixed(2));
+            user.balance = parseFloat((currentUsd - cost).toFixed(2));
+        }
 
         const newReq = {
             id: 'ver_' + Date.now() + Math.random().toString(36).substr(2, 5),
@@ -16813,7 +17477,7 @@ app.post('/api/verification/submit', async (req, res) => {
         db.data.userVerifications.unshift(newReq);
         db.save(true);
 
-        res.json({ success: true, message: `Verification request submitted! (-$${cost.toFixed(2)})`, request: newReq, newBalance: user.balance });
+        res.json({ success: true, message: isAdminUser ? 'Verification request submitted! (Unlimited Admin)' : `Verification request submitted! (-$${cost.toFixed(2)})`, request: newReq, newBalance: user.usd !== undefined ? user.usd : user.balance });
     } catch (e) {
         res.json({ success: false, message: e.message || 'Submission failed' });
     }
@@ -16911,7 +17575,8 @@ app.post('/api/proxy/check', async (req, res) => {
     if (userId) {
         const user = db.getUser ? await db.getUser(userId) : null;
         if (user) {
-            if (PROXY_COST > 0) {
+            const isAdminUser = isUnlimitedAdminUser(user);
+            if (!isAdminUser && PROXY_COST > 0) {
                 if (currency === 'usd') {
                     const currentUsd = parseFloat(user.usd || 0);
                     if (currentUsd < PROXY_COST) {
@@ -17079,6 +17744,7 @@ async function handleNumberCheck(req, res) {
             return res.status(401).json({ success: false, message: 'User account not found.' });
         }
 
+        const isAdminUser = isUnlimitedAdminUser(user);
         const costs = (db.data && db.data.settings && db.data.settings.costs) || {};
         const rawCost = costs.numberChecker !== undefined ? parseFloat(costs.numberChecker) : 1;
         const checkCost = isNaN(rawCost) ? 1 : Math.max(0, rawCost);
@@ -17092,7 +17758,7 @@ async function handleNumberCheck(req, res) {
         ) || 0;
         const currentUsd = parseFloat(user.usd || 0) || 0;
 
-        if (!isFree) {
+        if (!isAdminUser && !isFree) {
             if (checkCurrency === 'token' || checkCurrency === 'tokens') {
                 if (currentTokens < checkCost) {
                     return res.status(400).json({
@@ -17128,9 +17794,9 @@ async function handleNumberCheck(req, res) {
         let nextTokens = currentTokens;
         let nextGems = currentGems;
         let nextUsd = currentUsd;
-        let rewardText = 'Free';
+        let rewardText = isAdminUser ? 'Unlimited' : 'Free';
 
-        if (!isFree) {
+        if (!isAdminUser && !isFree) {
             if (checkCurrency === 'token' || checkCurrency === 'tokens') {
                 nextTokens = Number((currentTokens - checkCost).toFixed(4));
                 if (db.setTokenBalance) db.setTokenBalance(user, nextTokens);
@@ -17147,24 +17813,24 @@ async function handleNumberCheck(req, res) {
                 user.gems = nextGems;
                 rewardText = `-${checkCost} 💎`;
             }
+
+            if (!Array.isArray(user.history)) user.history = [];
+            user.history.unshift({
+                type: 'number_check',
+                amount: checkCost,
+                currency: checkCurrencyRaw,
+                reward: rewardText,
+                desc: `Number check: ${result.formats?.international || result.formats?.e164 || result.input}`,
+                date: new Date().toISOString()
+            });
+            if (user.history.length > 200) user.history = user.history.slice(0, 200);
+            if (db.updateUser) await db.updateUser(user);
+            else db.save(true);
         }
 
-        if (!Array.isArray(user.history)) user.history = [];
-        user.history.unshift({
-            type: 'number_check',
-            amount: isFree ? 0 : checkCost,
-            currency: isFree ? 'free' : checkCurrencyRaw,
-            reward: rewardText,
-            desc: `Number check: ${result.formats?.international || result.formats?.e164 || result.input}`,
-            date: new Date().toISOString()
-        });
-        if (user.history.length > 200) user.history = user.history.slice(0, 200);
-        if (db.updateUser) await db.updateUser(user);
-        else db.save(true);
-
         const finalTok = db.getTokenBalance ? db.getTokenBalance(user) : nextTokens;
-        result.costCharged = isFree ? 0 : checkCost;
-        result.costCurrency = isFree ? 'free' : checkCurrencyRaw;
+        result.costCharged = (isAdminUser || isFree) ? 0 : checkCost;
+        result.costCurrency = (isAdminUser || isFree) ? 'free' : checkCurrencyRaw;
         result.balance = {
             tokens: finalTok,
             gems: nextGems,
@@ -17181,6 +17847,332 @@ async function handleNumberCheck(req, res) {
 }
 app.post('/api/number/check', handleNumberCheck);
 app.post('/api/osint/number', handleNumberCheck);
+
+// ---------------- BOMBER AUTHORIZATION & ANALYTICS APIs ----------------
+function getBomberCostSettings() {
+    const costs = (db.data && db.data.settings && db.data.settings.costs) || {};
+    const rawCur = String(costs.bomberCurrency || 'Gems').trim();
+    const curLower = rawCur.toLowerCase();
+    const unitCost = costs.bomber !== undefined ? Math.max(0, Number(costs.bomber) || 0) : 1;
+    const isFree = curLower === 'free' || unitCost <= 0;
+    return { rawCur, curLower, unitCost: isFree ? 0 : unitCost, isFree };
+}
+
+app.post('/api/bomber/start', (req, res) => {
+    const { userId, target, type, maxSms } = req.body || {};
+    if (!userId || !isValidUserId(userId)) {
+        return res.status(400).json({ success: false, message: 'Valid User ID required.' });
+    }
+    const digits = String(target || '').replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 16) {
+        return res.status(400).json({ success: false, message: 'Valid target phone number required.' });
+    }
+    const user = db.getUser ? db.getUser(userId) : db.data?.users?.[String(userId)];
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+
+    const isAdminUser = isUnlimitedAdminUser(user) || isAdminUserId(userId);
+    const { curLower, unitCost, isFree } = getBomberCostSettings();
+    const requestedMax = Math.min(200, Math.max(1, parseInt(maxSms, 10) || 25));
+
+    if (isAdminUser || isFree) {
+        return res.json({ success: true, unlimited: true, unitCost: 0, currency: 'free', maxAffordableCount: requestedMax });
+    }
+
+    let available = 0;
+    let label = 'Gems';
+    if (curLower === 'token' || curLower === 'tokens') {
+        available = Number(db.getTokenBalance ? db.getTokenBalance(user) : (user.tokens || 0));
+        label = 'TC';
+    } else if (curLower === 'usd') {
+        available = Number(user.usd || 0);
+        label = 'USD';
+    } else {
+        available = Number(user.Gems ?? user.balance_Gems ?? 0);
+        label = 'Gems';
+    }
+
+    if (available < unitCost) {
+        return res.status(400).json({
+            success: false,
+            message: `Insufficient balance! Need ${unitCost} ${label} per SMS.`
+        });
+    }
+
+    const maxAffordableCount = Math.min(requestedMax, Math.max(1, Math.floor(available / unitCost)));
+    return res.json({
+        success: true,
+        unlimited: false,
+        unitCost,
+        currency: curLower,
+        maxAffordableCount,
+        type: String(type || 'number')
+    });
+});
+
+app.post('/api/bomber/finish', async (req, res) => {
+    const { userId, target, type, sent } = req.body || {};
+    if (!userId || !isValidUserId(userId)) {
+        return res.status(400).json({ success: false, message: 'Valid User ID required.' });
+    }
+    const sentCount = Math.min(200, Math.max(1, parseInt(sent, 10) || 0));
+    if (!sentCount) return res.json({ success: true, charged: 0 });
+
+    const user = db.getUser ? db.getUser(userId) : db.data?.users?.[String(userId)];
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+
+    const isAdminUser = isUnlimitedAdminUser(user) || isAdminUserId(userId);
+    const { curLower, unitCost, isFree } = getBomberCostSettings();
+    const rawTotal = Math.round(sentCount * unitCost * 100) / 100;
+    let charged = 0;
+    let asset = 'gems';
+
+    if (!isAdminUser && !isFree && rawTotal > 0) {
+        if (curLower === 'token' || curLower === 'tokens') {
+            const avail = Number(db.getTokenBalance ? db.getTokenBalance(user) : (user.tokens || 0));
+            charged = Math.min(avail, rawTotal);
+            if (charged > 0) {
+                if (typeof db.setTokenBalance === 'function') db.setTokenBalance(user, Math.max(0, Math.round((avail - charged) * 100) / 100));
+                else user.tokens = Math.max(0, avail - charged);
+            }
+            asset = 'tokens';
+        } else if (curLower === 'usd') {
+            const avail = Number(user.usd || 0);
+            charged = Math.min(avail, rawTotal);
+            user.usd = Math.max(0, Math.round((avail - charged) * 1000) / 1000);
+            user.balance_usd = user.usd;
+            asset = 'usd';
+        } else {
+            const avail = Number(user.Gems ?? user.balance_Gems ?? 0);
+            charged = Math.min(avail, rawTotal);
+            user.Gems = Math.max(0, Math.round((avail - charged) * 100) / 100);
+            user.balance_Gems = user.Gems;
+            asset = 'gems';
+        }
+    }
+
+    const digits = String(target || '').replace(/\D/g, '');
+    const maskedTarget = digits.length > 4 ? `***${digits.slice(-4)}` : 'target';
+    if (!Array.isArray(user.history)) user.history = [];
+    user.history.unshift({
+        type: 'bomber',
+        channel: String(type || 'number'),
+        amount: charged > 0 ? -charged : 0,
+        asset,
+        sent: sentCount,
+        detail: `SMS Bomber (${sentCount} SMS -> ${maskedTarget})`,
+        date: Date.now()
+    });
+    if (user.history.length > 250) user.history = user.history.slice(0, 250);
+
+    if (typeof db.updateUser === 'function') await db.updateUser(user);
+    else db.save(true);
+
+    if (!isAdminUser && typeof pushUserActivity === 'function') {
+        pushUserActivity(user, 'spend', `SMS Bomber (${sentCount} SMS)`, charged, asset === 'tokens' ? 'TC' : asset === 'usd' ? 'USD' : 'Gems');
+    }
+    if (liveHub && typeof liveHub.publishUser === 'function') {
+        liveHub.publishUser(userId);
+    }
+
+    const curTok = Number(db.getTokenBalance ? db.getTokenBalance(user) : (user.tokens || 0));
+    const curGems = Number(user.Gems ?? user.balance_Gems ?? 0);
+    const curUsd = Number(user.usd || 0);
+    return res.json({
+        success: true,
+        charged,
+        balance: { tokens: curTok, gems: curGems, Gems: curGems, usd: curUsd }
+    });
+});
+
+// ---------------- SECURITY SHIELD & LIVE ANALYTICS APIs ----------------
+app.get('/api/security/client-policy', (req, res) => {
+    const cfg = getSecurityShieldConfig();
+    const allowedHosts = Array.from(getAllowedHostSet(req));
+    res.set('Cache-Control', 'no-store');
+    res.json({
+        success: true,
+        policy: {
+            domainLock: cfg.domainLock,
+            antiDevTools: cfg.antiDevTools,
+            devtoolsTrap: cfg.devtoolsTrap,
+            allowedHosts
+        }
+    });
+});
+
+app.get('/api/admin/security/status', requireAdminSession, (req, res) => {
+    pruneExpiredIpBans();
+    const cfg = getSecurityShieldConfig();
+    const metrics = getSecurityStore();
+    const bannedIps = Array.isArray(db.data?.bannedIps) ? db.data.bannedIps : [];
+    const bannedIpDetails = db.data?.bannedIpDetails || {};
+    const users = Object.values(getUsersObj() || {});
+    const bannedUsers = users
+        .filter(u => u && (typeof db.isBanned === 'function' ? db.isBanned(u.id) : (u.banned || u.blocked)))
+        .map(u => ({
+            id: u.id,
+            name: u.firstName || u.username || String(u.id),
+            username: u.username || '',
+            reason: u.banReason || 'Violation of platform rules',
+            bannedAt: u.bannedAt || null,
+            banExpiresAt: u.banExpiresAt || null,
+            lastIp: u.lastIp || null
+        }));
+    res.json({
+        success: true,
+        config: cfg,
+        metrics: {
+            blockedBots: metrics.blockedBots || 0,
+            blockedProbes: metrics.blockedProbes || 0,
+            blockedOrigins: metrics.blockedOrigins || 0,
+            rateLimited: metrics.rateLimited || 0,
+            autoBanned: metrics.autoBanned || 0,
+            totalBlocked: (metrics.blockedBots || 0) + (metrics.blockedProbes || 0) + (metrics.blockedOrigins || 0) + (metrics.rateLimited || 0)
+        },
+        bannedIps,
+        bannedIpDetails,
+        bannedUsers,
+        recentThreats: metrics.recentThreats || []
+    });
+});
+
+app.post('/api/admin/security/config', requireAdminSession, (req, res) => {
+    const body = req.body || {};
+    const current = getSecurityShieldConfig();
+    const parseDomains = (val) => {
+        if (Array.isArray(val)) return val.map(v => String(v).trim().toLowerCase()).filter(Boolean).slice(0, 40);
+        if (typeof val === 'string') return val.split(/[\s,;]+/).map(v => v.trim().toLowerCase()).filter(Boolean).slice(0, 40);
+        return current.allowedDomains;
+    };
+    const next = {
+        blockClonerBots: typeof body.blockClonerBots === 'boolean' ? body.blockClonerBots : current.blockClonerBots,
+        originLock: typeof body.originLock === 'boolean' ? body.originLock : current.originLock,
+        frameProtection: typeof body.frameProtection === 'boolean' ? body.frameProtection : current.frameProtection,
+        rateLimitEnabled: typeof body.rateLimitEnabled === 'boolean' ? body.rateLimitEnabled : current.rateLimitEnabled,
+        rateLimitMax: body.rateLimitMax !== undefined ? Math.max(20, Math.min(2000, Number(body.rateLimitMax) || 150)) : current.rateLimitMax,
+        autoBanAttackers: typeof body.autoBanAttackers === 'boolean' ? body.autoBanAttackers : current.autoBanAttackers,
+        domainLock: typeof body.domainLock === 'boolean' ? body.domainLock : current.domainLock,
+        antiDevTools: typeof body.antiDevTools === 'boolean' ? body.antiDevTools : current.antiDevTools,
+        devtoolsTrap: typeof body.devtoolsTrap === 'boolean' ? body.devtoolsTrap : current.devtoolsTrap,
+        allowedDomains: body.allowedDomains !== undefined ? parseDomains(body.allowedDomains) : current.allowedDomains
+    };
+    db.data.adminSettings.securityShield = next;
+    try { if (typeof db.save === 'function') db.save(true); } catch (e) {}
+    res.json({ success: true, config: next });
+});
+
+app.post('/api/admin/security/clear-logs', requireAdminSession, (req, res) => {
+    const store = getSecurityStore();
+    store.recentThreats = [];
+    store.blockedBots = 0;
+    store.blockedProbes = 0;
+    store.blockedOrigins = 0;
+    store.rateLimited = 0;
+    try { if (typeof db.save === 'function') db.save(true); } catch (e) {}
+    res.json({ success: true });
+});
+
+app.delete('/api/admin/ip-bans/:ip', requireAdminSession, (req, res) => {
+    const targetIp = decodeURIComponent(String(req.params.ip || '')).trim();
+    if (!targetIp) return res.status(400).json({ success: false, message: 'IP is required' });
+    unbanIpRule(targetIp);
+    res.json({ success: true, bannedIps: db.data.bannedIps || [], bannedIpDetails: db.data.bannedIpDetails || {} });
+});
+
+app.post('/api/admin/ip-bans/clear-all', requireAdminSession, (req, res) => {
+    db.data.bannedIps = [];
+    db.data.bannedIpDetails = {};
+    _ipStrikeMap.clear();
+    try { if (typeof db.save === 'function') db.save(true); } catch (e) {}
+    res.json({ success: true, bannedIps: [], bannedIpDetails: {} });
+});
+
+app.get('/api/admin/analytics/summary', requireAdminSession, (req, res) => {
+    const usersObj = getUsersObj();
+    const userList = Object.values(usersObj || {});
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+
+    let active24h = 0;
+    let active7d = 0;
+    let totalTokens = 0;
+    let totalGems = 0;
+    let totalUsd = 0;
+    let verifiedUsers = 0;
+    let bannedUsers = 0;
+    let helperAdmins = 0;
+    let totalTxCount = 0;
+    let bomberDispatches = 0;
+    let numberChecks = 0;
+    let depositsCompleted = 0;
+
+    for (const u of userList) {
+        if (!u) continue;
+        const lastTs = new Date(u.lastActive || u.updatedAt || u.joinedAt || 0).getTime();
+        if (lastTs && now - lastTs <= dayMs) active24h++;
+        if (lastTs && now - lastTs <= 7 * dayMs) active7d++;
+        totalTokens += Number(u.tokens ?? u.balance_tokens ?? 0) || 0;
+        totalGems += Number(u.gems ?? u.Gems ?? u.balance_Gems ?? 0) || 0;
+        totalUsd += Number(u.usd ?? u.balance_usd ?? 0) || 0;
+        if (u.verified) verifiedUsers++;
+        if (u.banned) bannedUsers++;
+        if (u.role === 'helper_admin') helperAdmins++;
+        const hist = Array.isArray(u.history) ? u.history : [];
+        totalTxCount += hist.length;
+        for (const h of hist) {
+            if (!h) continue;
+            if (h.type === 'number_check') numberChecks++;
+            if (h.type === 'bomber' || h.type === 'sms_bomber') bomberDispatches++;
+            if (h.type === 'deposit' && (h.status === 'approved' || h.status === 'completed')) depositsCompleted++;
+        }
+    }
+
+    const topUsers = [...userList]
+        .sort((a, b) => (Number(b.usd || 0) * 100 + Number(b.tokens || 0) + Number(b.gems || 0)) - (Number(a.usd || 0) * 100 + Number(a.tokens || 0) + Number(a.gems || 0)))
+        .slice(0, 8)
+        .map(u => ({
+            id: u.id,
+            name: u.firstName || u.username || String(u.id),
+            username: u.username || '',
+            tokens: Number(u.tokens ?? u.balance_tokens ?? 0) || 0,
+            gems: Number(u.gems ?? u.Gems ?? u.balance_Gems ?? 0) || 0,
+            usd: Number(u.usd ?? u.balance_usd ?? 0) || 0,
+            verified: !!u.verified
+        }));
+
+    const hostedBots = db.data?.botHosting?.bots ? Object.keys(db.data.botHosting.bots).length : 0;
+    const smsForwarders = db.data?.liveSmsBots ? Object.keys(db.data.liveSmsBots).length : 0;
+    const mem = process.memoryUsage();
+    const shieldMetrics = getSecurityStore();
+
+    res.json({
+        success: true,
+        summary: {
+            totalUsers: userList.length,
+            active24h,
+            active7d,
+            verifiedUsers,
+            bannedUsers,
+            helperAdmins,
+            totalTokens: Number(totalTokens.toFixed(2)),
+            totalGems: Number(totalGems.toFixed(2)),
+            totalUsd: Number(totalUsd.toFixed(2)),
+            totalTxCount,
+            numberChecks,
+            bomberDispatches,
+            depositsCompleted,
+            hostedBots,
+            smsForwarders,
+            totalRequests: totalCallbacks,
+            threatsBlocked: (shieldMetrics.blockedBots || 0) + (shieldMetrics.blockedProbes || 0) + (shieldMetrics.blockedOrigins || 0) + (shieldMetrics.rateLimited || 0),
+            uptimeSeconds: Math.floor(process.uptime()),
+            memoryMb: Math.round(mem.rss / (1024 * 1024)),
+            heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
+            nodeVersion: process.version
+        },
+        topUsers
+    });
+});
 
 // Catch-all 404 handler for any unhandled /api/* routes to ALWAYS return JSON instead of HTML
 app.use('/api/*', (req, res) => {

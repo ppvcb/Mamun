@@ -2313,9 +2313,11 @@ bot.onText(/\/start/, async (msg) => {
 
         // ===== BAN CHECK — Block banned users immediately with caching =====
         if (db.isBanned(userId)) {
+            const reasonTxt = user?.banReason || 'Violation of terms of service.';
+            const expTxt = user?.banExpiresAt ? `\n⏳ *Expires:* ${new Date(Number(user.banExpiresAt)).toLocaleString()}` : '';
             const banMsg = `🚫 *Account Banned*\n\n` +
                 `Your Telegram ID \`${userId}\` has been banned from this service.\n\n` +
-                `❌ *Reason:* Violation of terms of service.\n\n` +
+                `❌ *Reason:* ${reasonTxt}${expTxt}\n\n` +
                 `If you believe this is a mistake, contact support via the channel.`;
             try {
                 await bot.sendMessage(chatId, banMsg, { parse_mode: 'Markdown' });
@@ -3105,7 +3107,7 @@ bot.on('message', async (msg) => {
                 const welcomeText = customText
                     ? customText
                         .replace(/\{name\}/g, memberName)
-                        .replace(/\{username\}/g, newMember.username ? `@${newMember.username}` : memberName)
+                        .replace(/\{username\}/g, memberName)
                         .replace(/\{title\}/g, groupTitle)
                     : `👋 Welcome ${memberName} to ${groupTitle}!\n\n🎉 We're glad to have you here. Use the bot to access all services!`;
 
@@ -4245,8 +4247,15 @@ bot.on('callback_query', async (query) => {
     // Update Activity
     if (query.from && query.from.id) db.updateUserActivity(query.from.id);
 
-    // Strict Membership Check
+    // Strict Membership & Ban Check
     const userId = query.from.id;
+    if (db.isBanned(userId)) {
+        const bUser = db.data?.users?.[String(userId)];
+        return bot.answerCallbackQuery(query.id, {
+            text: `🚫 Account banned${bUser?.banReason ? ': ' + bUser.banReason : '.'}`,
+            show_alert: true
+        }).catch(() => {});
+    }
     const user = db.getUser(userId);
     
     const isVerified = user && (user.verified === true || user.adminVerified === true || user.verifiedByAdmin === true);
@@ -5110,7 +5119,8 @@ async function handleBotHostingDocumentUpload(msg) {
 
                 // Non-admin uploaded file/document/app/video - delete it!
                 await bot.deleteMessage(chatId, msg.message_id).catch(() => {});
-                const warn = await bot.sendMessage(chatId, `⚠️ **File Upload Not Allowed**\n\n@${msg.from.username || msg.from.first_name}, document/file uploads are restricted in this group. Only text and photos are allowed.`, { parse_mode: 'Markdown' }).catch(() => {});
+                const senderLabel = String(msg.from.first_name || 'Member').replace(/@+/g, '').trim() || 'Member';
+                const warn = await bot.sendMessage(chatId, `⚠️ **File Upload Not Allowed**\n\n${senderLabel}, document/file uploads are restricted in this group. Only text and photos are allowed.`, { parse_mode: 'Markdown' }).catch(() => {});
                 if (warn && warn.message_id) {
                     setTimeout(() => { bot.deleteMessage(chatId, warn.message_id).catch(() => {}); }, 8000);
                 }

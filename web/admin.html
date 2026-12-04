@@ -1397,6 +1397,16 @@
                     <span class="nav-label">Promo Codes</span>
                 </div>
 
+                <div class="sidebar-category-title">Security &amp; Power</div>
+                <div class="nav-item" onclick="nav('security')">
+                    <i class="fas fa-shield-halved" style="color:#10b981;"></i>
+                    <span class="nav-label">Security Shield</span>
+                </div>
+                <div class="nav-item" onclick="nav('analytics')">
+                    <i class="fas fa-chart-line" style="color:#38bdf8;"></i>
+                    <span class="nav-label">Live Analytics</span>
+                </div>
+
                 <div class="sidebar-category-title">Configuration</div>
                 <div class="nav-item" onclick="toggleSidebarGroup('settings-group')" style="justify-content:space-between;">
                     <span style="display:flex;align-items:center;gap:10px;"><i class="fas fa-sliders" style="color:#94a3b8;width:16px;text-align:center;"></i><span class="nav-label">Settings</span></span>
@@ -4658,6 +4668,280 @@
                 </div>
             </div>
 
+            <!-- SECURITY SHIELD (ANTI-CLONE & FIREWALL) -->
+            <section id="page-security" class="page">
+                <div class="section-header">
+                    <div class="section-title-wrap">
+                        <h2>Anti-Clone &amp; Security Shield</h2>
+                        <p>Block website cloners, scraper bots, unauthorized API origins, and DevTools reverse engineering in real time.</p>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                        <button onclick="loadSecurityShield()" class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-200 flex items-center gap-2">
+                            <i class="fas fa-sync-alt"></i> Refresh
+                        </button>
+                        <button onclick="saveSecurityShield()" class="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-xs font-bold text-emerald-300 flex items-center gap-2">
+                            <i class="fas fa-shield-check"></i> Save Protection Rules
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+                    <div class="glass-card p-5 rounded-2xl border border-emerald-500/20">
+                        <div class="text-xs font-bold uppercase text-slate-400 mb-1">Cloners Blocked</div>
+                        <div class="text-2xl font-black text-emerald-400" id="sec-stat-bots">0</div>
+                    </div>
+                    <div class="glass-card p-5 rounded-2xl border border-amber-500/20">
+                        <div class="text-xs font-bold uppercase text-slate-400 mb-1">Source Probes Blocked</div>
+                        <div class="text-2xl font-black text-amber-400" id="sec-stat-probes">0</div>
+                    </div>
+                    <div class="glass-card p-5 rounded-2xl border border-sky-500/20">
+                        <div class="text-xs font-bold uppercase text-slate-400 mb-1">Origin Theft Blocked</div>
+                        <div class="text-2xl font-black text-sky-400" id="sec-stat-origins">0</div>
+                    </div>
+                    <div class="glass-card p-5 rounded-2xl border border-red-500/20">
+                        <div class="text-xs font-bold uppercase text-slate-400 mb-1">Rate Limits / Banned IPs</div>
+                        <div class="text-2xl font-black text-red-400" id="sec-stat-banned">0</div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+                    <div class="glass-card p-5 md:p-6 rounded-2xl space-y-3">
+                        <h3 class="font-bold text-white flex items-center gap-2 mb-2"><i class="fas fa-user-shield text-emerald-400"></i> Server &amp; Network Defense</h3>
+                        <label class="toggle-wrap cursor-pointer">
+                            <div class="toggle-info pr-3">
+                                <strong>Bot &amp; Website Cloner Blocker</strong>
+                                <span>Blocks HTTrack, Wget, SiteSucker, WebCopier, Scrapy &amp; external Curl scrapers</span>
+                            </div>
+                            <input type="checkbox" id="sec_blockClonerBots" class="w-5 h-5 accent-emerald-500">
+                        </label>
+                        <label class="toggle-wrap cursor-pointer">
+                            <div class="toggle-info pr-3">
+                                <strong>Origin-Locked API Shield</strong>
+                                <span>Prevents cloned third-party domains from calling your backend APIs</span>
+                            </div>
+                            <input type="checkbox" id="sec_originLock" class="w-5 h-5 accent-emerald-500">
+                        </label>
+                        <label class="toggle-wrap cursor-pointer">
+                            <div class="toggle-info pr-3">
+                                <strong>Strict Iframe Embedding Guard</strong>
+                                <span>Blocks unauthorized external iframe embedding while keeping Telegram Mini App active</span>
+                            </div>
+                            <input type="checkbox" id="sec_frameProtection" class="w-5 h-5 accent-emerald-500">
+                        </label>
+                        <label class="toggle-wrap cursor-pointer">
+                            <div class="toggle-info pr-3">
+                                <strong>Auto-Ban Repeat Attackers</strong>
+                                <span>Automatically blacklists IPs after 5 blocked probes or cloning attempts</span>
+                            </div>
+                            <input type="checkbox" id="sec_autoBanAttackers" class="w-5 h-5 accent-emerald-500">
+                        </label>
+                        <label class="toggle-wrap cursor-pointer">
+                            <div class="toggle-info pr-3">
+                                <strong>Per-IP API Rate Limiter</strong>
+                                <span>Stops flood scraping &amp; automated request dumps</span>
+                            </div>
+                            <input type="checkbox" id="sec_rateLimitEnabled" class="w-5 h-5 accent-emerald-500">
+                        </label>
+                        <div class="pt-2">
+                            <label for="sec_rateLimitMax">Max Requests / Minute per IP</label>
+                            <input type="number" id="sec_rateLimitMax" min="20" max="2000" value="150">
+                        </div>
+                    </div>
+
+                    <div class="glass-card p-5 md:p-6 rounded-2xl space-y-3">
+                        <h3 class="font-bold text-white flex items-center gap-2 mb-2"><i class="fas fa-lock text-sky-400"></i> Frontend Anti-Copy &amp; Domain Lock</h3>
+                        <label class="toggle-wrap cursor-pointer">
+                            <div class="toggle-info pr-3">
+                                <strong>Domain &amp; Clone Lock</strong>
+                                <span>Shuts down the app automatically if copied HTML is hosted on an unauthorized domain or local file</span>
+                            </div>
+                            <input type="checkbox" id="sec_domainLock" class="w-5 h-5 accent-sky-500">
+                        </label>
+                        <label class="toggle-wrap cursor-pointer">
+                            <div class="toggle-info pr-3">
+                                <strong>Anti-Inspect &amp; Anti-Save Guard</strong>
+                                <span>Blocks F12, View-Source (Ctrl+U), Save Page (Ctrl+S), and non-input Right-Click on User App</span>
+                            </div>
+                            <input type="checkbox" id="sec_antiDevTools" class="w-5 h-5 accent-sky-500">
+                        </label>
+                        <label class="toggle-wrap cursor-pointer">
+                            <div class="toggle-info pr-3">
+                                <strong>Hardcore DevTools Trap</strong>
+                                <span>Detects docked Developer Tools on standalone browsers and locks the view</span>
+                            </div>
+                            <input type="checkbox" id="sec_devtoolsTrap" class="w-5 h-5 accent-amber-500">
+                        </label>
+                        <div class="pt-2">
+                            <label for="sec_allowedDomains">Extra Allowed Hostnames (comma-separated)</label>
+                            <input type="text" id="sec_allowedDomains" placeholder="example.com, app.mydomain.com">
+                        </div>
+                        <div class="pt-3 border-t border-white/10 space-y-2">
+                            <div class="flex items-center justify-between gap-2">
+                                <label for="sec_manualBanIp" class="m-0">IP / CIDR Firewall Blacklist</label>
+                                <button type="button" onclick="clearAllBannedIps()" class="text-[11px] font-bold text-slate-400 hover:text-red-300">Unban All IPs</button>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <input type="text" id="sec_manualBanIp" placeholder="IP or CIDR (e.g. 198.51.100.0/24)">
+                                <input type="text" id="sec_manualBanReason" placeholder="Reason (optional)">
+                                <select id="sec_manualBanDuration">
+                                    <option value="0">Permanent</option>
+                                    <option value="1">1 Hour</option>
+                                    <option value="24">24 Hours</option>
+                                    <option value="168">7 Days</option>
+                                </select>
+                            </div>
+                            <button type="button" onclick="banIpFromSecurity()" class="w-full py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-xs font-bold text-red-300">
+                                <i class="fas fa-ban mr-1"></i> Ban IP / Subnet
+                            </button>
+                            <div id="sec-banned-ips-list" class="flex flex-wrap gap-2 mt-2"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- USER ID BLOCK & UNBAN CENTER -->
+                <div class="glass-card rounded-2xl p-5 md:p-6 mb-6">
+                    <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                        <h3 class="font-bold text-white flex items-center gap-2"><i class="fas fa-user-lock text-red-400"></i> User ID Block &amp; Unban Center</h3>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+                        <input type="text" id="sec_banUserId" placeholder="Telegram User ID (e.g. 123456789)">
+                        <input type="text" id="sec_banUserReason" placeholder="Ban Reason (optional)">
+                        <select id="sec_banUserDuration">
+                            <option value="0">Permanent Ban</option>
+                            <option value="1">1 Hour</option>
+                            <option value="24">24 Hours</option>
+                            <option value="168">7 Days</option>
+                            <option value="720">30 Days</option>
+                        </select>
+                        <button type="button" onclick="banUserIdFromSecurity()" class="py-2.5 px-4 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-xs font-bold text-red-300">
+                            <i class="fas fa-user-slash mr-1"></i> Block User ID
+                        </button>
+                    </div>
+                    <label class="inline-flex items-center gap-2 text-xs text-slate-300 mb-4 cursor-pointer select-none">
+                        <input type="checkbox" id="sec_banUserIpToo" class="w-4 h-4 accent-red-500" style="width:16px !important;padding:0 !important;">
+                        Also ban this user's last known IP address simultaneously
+                    </label>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left">
+                            <thead>
+                                <tr class="border-b border-white/10">
+                                    <th>User</th>
+                                    <th>User ID</th>
+                                    <th>Reason</th>
+                                    <th>Expiry</th>
+                                    <th>Last IP</th>
+                                    <th class="text-right">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sec-banned-users-tbody">
+                                <tr><td colspan="6" class="text-center py-5 text-slate-400">No User IDs currently blocked.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="glass-card rounded-2xl p-5 md:p-6">
+                    <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                        <h3 class="font-bold text-white flex items-center gap-2"><i class="fas fa-radar text-amber-400"></i> Live Threat &amp; Cloner Intercept Log</h3>
+                        <button onclick="clearSecurityThreatLogs()" class="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-xs font-bold text-red-300">
+                            <i class="fas fa-broom mr-1"></i> Reset Counters &amp; Logs
+                        </button>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left">
+                            <thead>
+                                <tr class="border-b border-white/10">
+                                    <th>Time</th>
+                                    <th>Threat Type</th>
+                                    <th>IP Address</th>
+                                    <th>Target Path</th>
+                                    <th>Details</th>
+                                    <th class="text-right">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sec-threats-tbody">
+                                <tr><td colspan="6" class="text-center py-6 text-slate-400">No blocked threats recorded yet.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- LIVE ANALYTICS & POWER TELEMETRY -->
+            <section id="page-analytics" class="page">
+                <div class="section-header">
+                    <div class="section-title-wrap">
+                        <h2>Live System &amp; Revenue Analytics</h2>
+                        <p>Real-time platform activity, liquidity metrics, server resource health, and top active balances.</p>
+                    </div>
+                    <button onclick="loadLiveAnalytics()" class="px-4 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-xs font-bold text-sky-300 flex items-center gap-2">
+                        <i class="fas fa-sync-alt"></i> Refresh Analytics
+                    </button>
+                </div>
+
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                    <div class="glass-card p-5 rounded-2xl">
+                        <div class="text-xs font-bold uppercase text-slate-400 mb-1">Active (24h / 7d)</div>
+                        <div class="text-2xl font-black text-sky-400" id="an-active">0 / 0</div>
+                    </div>
+                    <div class="glass-card p-5 rounded-2xl">
+                        <div class="text-xs font-bold uppercase text-slate-400 mb-1">OSINT &amp; Bomber Runs</div>
+                        <div class="text-2xl font-black text-amber-400" id="an-tools">0 / 0</div>
+                    </div>
+                    <div class="glass-card p-5 rounded-2xl">
+                        <div class="text-xs font-bold uppercase text-slate-400 mb-1">Hosted Bots / SMS</div>
+                        <div class="text-2xl font-black text-purple-400" id="an-hosting">0 / 0</div>
+                    </div>
+                    <div class="glass-card p-5 rounded-2xl">
+                        <div class="text-xs font-bold uppercase text-slate-400 mb-1">Threats Blocked</div>
+                        <div class="text-2xl font-black text-emerald-400" id="an-threats">0</div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+                    <div class="glass-card p-5 md:p-6 rounded-2xl">
+                        <h3 class="font-bold text-white flex items-center gap-2 mb-4"><i class="fas fa-coins text-amber-400"></i> Ecosystem Liquidity</h3>
+                        <div class="space-y-3 text-sm">
+                            <div class="flex justify-between items-center py-2 border-b border-white/10"><span class="text-slate-400">Total Tokens</span><span class="font-black text-white" id="an-tokens">0</span></div>
+                            <div class="flex justify-between items-center py-2 border-b border-white/10"><span class="text-slate-400">Total Gems</span><span class="font-black text-emerald-400" id="an-gems">0</span></div>
+                            <div class="flex justify-between items-center py-2 border-b border-white/10"><span class="text-slate-400">Total USD Wallet</span><span class="font-black text-sky-400" id="an-usd">$0.00</span></div>
+                            <div class="flex justify-between items-center py-2"><span class="text-slate-400">Total Transactions</span><span class="font-black text-purple-400" id="an-tx">0</span></div>
+                        </div>
+                    </div>
+
+                    <div class="glass-card p-5 md:p-6 rounded-2xl lg:col-span-2">
+                        <h3 class="font-bold text-white flex items-center gap-2 mb-4"><i class="fas fa-server text-sky-400"></i> Server Runtime Health</h3>
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+                            <div class="p-3 rounded-xl bg-white/5 border border-white/10"><div class="text-xs text-slate-400">Uptime</div><div class="font-black text-white mt-1" id="an-uptime">0s</div></div>
+                            <div class="p-3 rounded-xl bg-white/5 border border-white/10"><div class="text-xs text-slate-400">RAM / Heap</div><div class="font-black text-sky-300 mt-1" id="an-mem">0 MB</div></div>
+                            <div class="p-3 rounded-xl bg-white/5 border border-white/10"><div class="text-xs text-slate-400">Verified / Banned</div><div class="font-black text-amber-300 mt-1" id="an-users-stat">0 / 0</div></div>
+                            <div class="p-3 rounded-xl bg-white/5 border border-white/10"><div class="text-xs text-slate-400">HTTP Traffic</div><div class="font-black text-emerald-300 mt-1" id="an-requests">0</div></div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="glass-card rounded-2xl p-5 md:p-6">
+                    <h3 class="font-bold text-white flex items-center gap-2 mb-4"><i class="fas fa-crown text-amber-400"></i> Top Balance &amp; Power Users</h3>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left">
+                            <thead>
+                                <tr class="border-b border-white/10">
+                                    <th>User</th>
+                                    <th>Telegram ID</th>
+                                    <th>Tokens</th>
+                                    <th>Gems</th>
+                                    <th>USD</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="an-top-users-tbody">
+                                <tr><td colspan="6" class="text-center py-6 text-slate-400">Loading analytics...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
             <!-- Log Details Modal -->
             <div id="logDetailsModal" class="modal-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.8); z-index:9999; align-items:center; justify-content:center; padding:20px;">
                 <div class="glass-card p-6 rounded-2xl w-full max-w-lg border border-white/10">
@@ -6551,6 +6835,27 @@
             };
         })();
 
+        window.downloadAdminFile = async function (url, fallbackName) {
+            try {
+                const res = await fetch(url);
+                if (!res.ok) {
+                    const txt = await res.text().catch(() => '');
+                    throw new Error(txt || ('HTTP ' + res.status));
+                }
+                const blob = await res.blob();
+                const objUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = objUrl;
+                a.download = fallbackName || 'download';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+            } catch (err) {
+                if (typeof showToast === 'function') showToast('Download failed: ' + (err.message || 'Unauthorized'), 'error');
+            }
+        };
+
         // INITIALIZE
         onDOMReady(async () => {
             initTelegramAdminWebApp();
@@ -6588,7 +6893,9 @@
             'shopmanage': 'Shop Items',
             'database': 'Database Management',
             'cards': 'Cards',
-            'db': 'Database'
+            'db': 'Database',
+            'security': 'Security Shield',
+            'analytics': 'Live Analytics'
         };
 
 
@@ -8639,7 +8946,9 @@
                 'support': 'Support & Chat',
                 'serverlogs': 'Server Problems & Logs',
                 'bothosting': 'Bot Hosting Management',
-                'livesmsbothosting': 'Live SMS Bot Hosting'
+                'livesmsbothosting': 'Live SMS Bot Hosting',
+                'security': 'Security Shield',
+                'analytics': 'Live Analytics'
             };
 
             const subtitles = {
@@ -8655,7 +8964,9 @@
                 'verifications': 'Review user verification requests',
                 'history': 'Platform interaction history',
                 'bothosting': 'Manage hosting servers, API config, and deployed bots',
-                'livesmsbothosting': 'Manage Live SMS Forwarder Bots and hosting configuration'
+                'livesmsbothosting': 'Manage Live SMS Forwarder Bots and hosting configuration',
+                'security': 'Anti-Clone Firewall, Origin Lock & DevTools Protection',
+                'analytics': 'Real-Time Platform & Server Power Telemetry'
             };
 
             const pageTitle = document.getElementById('page-title');
@@ -8779,6 +9090,12 @@
                         break;
                     case 'serverlogs':
                         if (typeof fetchServerLogs === 'function') fetchServerLogs();
+                        break;
+                    case 'security':
+                        if (typeof loadSecurityShield === 'function') loadSecurityShield();
+                        break;
+                    case 'analytics':
+                        if (typeof loadLiveAnalytics === 'function') loadLiveAnalytics();
                         break;
                 }
             } catch (e) {
@@ -9943,14 +10260,24 @@
                 const data = await res.json();
 
                 if (data.success) {
+                    const bannedSet = new Set(Array.isArray(data.bannedIps) ? data.bannedIps : []);
                     if (listContainer) {
-                        let html = `<div><strong>Last IP:</strong> <code class="text-yellow-400">${data.lastIp || 'None logged'}</code></div>`;
+                        const safeLast = escSecHtml(data.lastIp || 'None logged');
+                        let html = `<div><strong>Last IP:</strong> <code class="text-yellow-400">${safeLast}</code></div>`;
                         if (data.ipHistory && data.ipHistory.length > 0) {
-                            html += `<div class="mt-2 font-bold text-gray-300">Recent IPs:</div><div class="max-h-24 overflow-y-auto font-mono text-[11px] space-y-1 mt-1">`;
+                            html += `<div class="mt-2 font-bold text-gray-300">Recent IPs:</div><div class="max-h-28 overflow-y-auto font-mono text-[11px] space-y-1 mt-1">`;
                             data.ipHistory.slice(0, 10).forEach(item => {
-                                const ip = typeof item === 'object' ? item.ip : item;
+                                const ip = String(typeof item === 'object' ? item.ip : item || '').trim();
+                                const safeIp = escSecHtml(ip);
                                 const date = typeof item === 'object' && item.time ? new Date(item.time).toLocaleString() : '';
-                                html += `<div class="flex justify-between items-center bg-black/20 px-2 py-1 rounded"><span>${ip}</span><span class="text-[10px] text-gray-500">${date}</span><button onclick="banIpAddress('${ip}')" class="text-red-400 hover:text-red-300 text-[10px] font-bold">Ban</button></div>`;
+                                const isBanned = bannedSet.has(ip);
+                                html += `<div class="flex justify-between items-center bg-black/20 px-2 py-1 rounded gap-2">
+                                    <span>${safeIp}</span>
+                                    <span class="text-[10px] text-gray-500">${escSecHtml(date)}</span>
+                                    ${isBanned
+                                        ? `<button type="button" onclick="unbanIpAddress('${safeIp}')" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 text-[10px] font-bold">Unban</button>`
+                                        : `<button type="button" onclick="banIpAddress('${safeIp}')" class="px-2 py-0.5 rounded bg-red-500/20 text-red-300 hover:bg-red-500/30 text-[10px] font-bold">Ban</button>`}
+                                </div>`;
                             });
                             html += `</div>`;
                         }
@@ -9959,9 +10286,13 @@
 
                     if (bannedContainer) {
                         if (data.bannedIps && data.bannedIps.length > 0) {
-                            let bhtml = `<div class="text-xs font-bold text-red-400 mb-1">Banned IPs System-wide:</div><div class="max-h-20 overflow-y-auto space-y-1 font-mono text-[11px]">`;
+                            let bhtml = `<div class="text-xs font-bold text-red-400 mb-1">Banned IPs System-wide:</div><div class="max-h-28 overflow-y-auto space-y-1 font-mono text-[11px]">`;
                             data.bannedIps.forEach(ip => {
-                                bhtml += `<div class="flex justify-between items-center bg-red-500/10 border border-red-500/20 px-2 py-0.5 rounded text-red-300"><span>${ip}</span></div>`;
+                                const safeIp = escSecHtml(ip);
+                                bhtml += `<div class="flex justify-between items-center bg-red-500/10 border border-red-500/20 px-2 py-1 rounded text-red-300 gap-2">
+                                    <span class="truncate">${safeIp}</span>
+                                    <button type="button" onclick="unbanIpAddress('${safeIp}')" class="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-[10px] font-bold flex-shrink-0">Unban</button>
+                                </div>`;
                             });
                             bhtml += `</div>`;
                             bannedContainer.innerHTML = bhtml;
@@ -9976,32 +10307,56 @@
         }
 
         async function banIpAddress(ipToBan) {
-            const ip = ipToBan || document.getElementById('ipBanInput')?.value?.trim();
+            const ip = (ipToBan || document.getElementById('ipBanInput')?.value || '').trim();
             if (!ip) {
-                alert('Please enter a valid IP address');
+                showToast('Please enter a valid IP or CIDR range', 'warning');
                 return;
             }
 
-            if (!await customConfirm(`Are you sure you want to BAN IP address: ${ip}?`)) return;
+            if (!await customConfirm(`Are you sure you want to BAN IP: ${ip}?`)) return;
 
             try {
                 const res = await fetch('/api/admin/ip-ban', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ip })
+                    body: JSON.stringify({ ip, action: 'ban' })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    showToast(`IP ${ip} banned successfully!`);
+                    showToast(`IP ${ip} banned successfully!`, 'success');
                     if (document.getElementById('ipBanInput')) document.getElementById('ipBanInput').value = '';
                     loadUserIps();
+                    if (typeof loadSecurityShield === 'function') loadSecurityShield();
                 } else {
-                    alert('Failed to ban IP: ' + (data.message || 'Unknown error'));
+                    showToast('Failed to ban IP: ' + (data.message || 'Unknown error'), 'error');
                 }
             } catch (e) {
-                alert('Network error banning IP');
+                showToast('Network error banning IP', 'error');
             }
         }
+
+        async function unbanIpAddress(ipToUnban) {
+            const ip = String(ipToUnban || '').trim();
+            if (!ip) return;
+            try {
+                const res = await fetch('/api/admin/ip-ban', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ip, action: 'unban' })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showToast(`IP ${ip} unbanned successfully!`, 'success');
+                    loadUserIps();
+                    if (typeof loadSecurityShield === 'function') loadSecurityShield();
+                } else {
+                    showToast('Failed to unban IP: ' + (data.message || 'Unknown error'), 'error');
+                }
+            } catch (e) {
+                showToast('Network error unbanning IP', 'error');
+            }
+        }
+        window.unbanIpAddress = unbanIpAddress;
 
         async function toggleBanUser(userId, forceBan) {
             let u = allUsersData.find(user => String(user.id) === String(userId));
@@ -12222,10 +12577,11 @@
                 <td class="py-4 text-gray-400">${_fmtDateTime(f.mtime)}</td>
                 <td class="py-4 text-right">
                     <div class="flex gap-2 justify-end">
-                        <a href="/api/admin/db/download/${f.file}" download
-                            class="bg-green-500/20 text-green-400 hover:bg-green-500/30 px-3 py-1 rounded text-xs font-bold transition-all">
+                        <button type="button" onclick="downloadAdminFile('/api/admin/db/download/${encodeURIComponent(f.file)}', '${f.file.replace(/'/g, '')}')"
+                            class="bg-green-500/20 text-green-400 hover:bg-green-500/30 px-3 py-1 rounded text-xs font-bold transition-all"
+                            title="Download Backup">
                             <i class="fas fa-download mr-1"></i>
-                        </a>
+                        </button>
                         <button onclick="restoreBackupFromHistory('${f.file}')"
                             class="bg-blue-500/20 text-blue-400 hover:bg-blue-500/30 px-3 py-1 rounded text-xs font-bold transition-all"
                             title="Restore">
@@ -13885,8 +14241,10 @@
                     </tr>
                     `).join('');
 
-            // Fetch top referrers from API
-            fetch('/api/leaderboard?type=refer')
+            // Fetch top referrers from API (include admin token so admin view can see last-4 IDs)
+            fetch('/api/leaderboard?type=refer', {
+                headers: { 'x-admin-token': localStorage.getItem('adminToken') || '' }
+            })
                 .then(r => r.json())
                 .then(data => {
                     const tbody = document.getElementById('lbReferrersBody');
@@ -13901,7 +14259,7 @@
                                 <td class="py-2 px-3 text-right font-mono text-yellow-400 font-bold">
                                     ${u.score}</td>
                                 <td class="py-2 px-3 text-right font-mono text-white">
-                                    ID: ${String(u.id).slice(-4)}</td>
+                                    ${u.id ? ('ID: ' + String(u.id).slice(-4)) : ('#' + (u.rank || (i + 1)))}</td>
                             </tr>
                         `).join('');
                     } else {
@@ -15613,6 +15971,8 @@
                 'smm': async () => { if (typeof loadSmmOrdersAdmin === 'function') await loadSmmOrdersAdmin(true); },
                 'apikeys': async () => { if (typeof loadApiStats === 'function') await loadApiStats(); },
                 'serverlogs': async () => { if (typeof fetchServerLogs === 'function') await fetchServerLogs(); },
+                'security': async () => { if (typeof loadSecurityShield === 'function') await loadSecurityShield(); },
+                'analytics': async () => { if (typeof loadLiveAnalytics === 'function') await loadLiveAnalytics(); },
                 'database': async () => {
                     if (typeof loadDatabaseManagement === 'function') await loadDatabaseManagement();
                     if (typeof loadBackupHistory === 'function') await loadBackupHistory(true);
@@ -16433,7 +16793,7 @@
                         <div class="text-xs text-gray-400">#${b.userId}</div>
                     </td>
                     <td class="p-3">
-                        <a href="/api/admin/bothosting/download/${b.id}" class="text-blue-400 hover:underline text-sm">${b.fileName}</a>
+                        <button type="button" onclick="downloadAdminFile('/api/admin/bothosting/download/${encodeURIComponent(b.id)}', '${String(b.fileName || 'bot.zip').replace(/'/g, '')}')" class="text-blue-400 hover:underline text-sm bg-transparent border-0 p-0 cursor-pointer text-left">${b.fileName}</button>
                         ${deployErrBadge}
                     </td>
                     <td class="p-3"><span class="text-xs bg-white/10 px-2 py-1 rounded-lg">${b.language || 'N/A'}</span></td>
@@ -18138,6 +18498,345 @@
             }
         });
     }
+
+    // ---------------- SECURITY SHIELD & LIVE ANALYTICS ----------------
+    function escSecHtml(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    async function loadSecurityShield() {
+        if (!getAdminToken()) return;
+        try {
+            const res = await fetch('/api/admin/security/status');
+            const data = await res.json();
+            if (!data || !data.success) return;
+
+            const m = data.metrics || {};
+            const cfg = data.config || {};
+            const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val); };
+            setTxt('sec-stat-bots', m.blockedBots || 0);
+            setTxt('sec-stat-probes', m.blockedProbes || 0);
+            setTxt('sec-stat-origins', m.blockedOrigins || 0);
+            setTxt('sec-stat-banned', `${m.rateLimited || 0} / ${(data.bannedIps || []).length}`);
+
+            const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
+            setChk('sec_blockClonerBots', cfg.blockClonerBots);
+            setChk('sec_originLock', cfg.originLock);
+            setChk('sec_frameProtection', cfg.frameProtection);
+            setChk('sec_rateLimitEnabled', cfg.rateLimitEnabled);
+            setChk('sec_autoBanAttackers', cfg.autoBanAttackers);
+            setChk('sec_domainLock', cfg.domainLock);
+            setChk('sec_antiDevTools', cfg.antiDevTools);
+            setChk('sec_devtoolsTrap', cfg.devtoolsTrap);
+
+            const maxEl = document.getElementById('sec_rateLimitMax');
+            if (maxEl) maxEl.value = cfg.rateLimitMax || 150;
+            const domEl = document.getElementById('sec_allowedDomains');
+            if (domEl) domEl.value = Array.isArray(cfg.allowedDomains) ? cfg.allowedDomains.join(', ') : '';
+
+            // Banned IPs pills with reason, expiry & instant unban
+            const banBox = document.getElementById('sec-banned-ips-list');
+            const details = data.bannedIpDetails || {};
+            if (banBox) {
+                const ips = Array.isArray(data.bannedIps) ? data.bannedIps : [];
+                if (!ips.length) {
+                    banBox.innerHTML = '<span class="text-xs text-slate-500">No IPs or subnets currently blacklisted.</span>';
+                } else {
+                    banBox.innerHTML = ips.map(ip => {
+                        const meta = details[ip] || {};
+                        const expLabel = meta.expiresAt ? ('Exp ' + new Date(Number(meta.expiresAt)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })) : 'Perm';
+                        const titleAttr = escSecHtml((meta.reason || 'Blocked by firewall') + ' • ' + expLabel);
+                        return `
+                        <span title="${titleAttr}" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-red-500/15 border border-red-500/30 text-xs font-mono text-red-200">
+                            <span>${escSecHtml(ip)}</span>
+                            <span class="text-[10px] text-amber-300/80">(${escSecHtml(expLabel)})</span>
+                            <button type="button" onclick="unbanIpFromSecurity('${escSecHtml(ip)}')" class="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 text-[10px] font-sans font-bold" title="Unban IP">Unban</button>
+                        </span>`;
+                    }).join('');
+                }
+            }
+
+            // Banned User IDs table
+            const bannedUsersTbody = document.getElementById('sec-banned-users-tbody');
+            if (bannedUsersTbody) {
+                const bUsers = Array.isArray(data.bannedUsers) ? data.bannedUsers : [];
+                if (!bUsers.length) {
+                    bannedUsersTbody.innerHTML = '<tr><td colspan="6" class="text-center py-5 text-slate-400">No User IDs currently blocked.</td></tr>';
+                } else {
+                    bannedUsersTbody.innerHTML = bUsers.map(u => {
+                        const expStr = u.banExpiresAt ? new Date(Number(u.banExpiresAt)).toLocaleString() : 'Permanent';
+                        return `
+                            <tr class="border-b border-white/5 hover:bg-white/[0.02]">
+                                <td class="text-xs font-bold text-white">${escSecHtml(u.name || 'User')}${u.username ? ` <span class="text-slate-400">@${escSecHtml(u.username)}</span>` : ''}</td>
+                                <td class="font-mono text-xs text-red-300">${escSecHtml(u.id)}</td>
+                                <td class="text-xs text-slate-300">${escSecHtml(u.reason || 'Violation')}</td>
+                                <td class="text-xs text-amber-300">${escSecHtml(expStr)}</td>
+                                <td class="font-mono text-xs text-slate-400">${escSecHtml(u.lastIp || '-')}</td>
+                                <td class="text-right">
+                                    <button type="button" onclick="unbanUserIdFromSecurity('${escSecHtml(u.id)}', '${escSecHtml(u.lastIp || '')}')" class="px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
+                                        Unban ID
+                                    </button>
+                                </td>
+                            </tr>
+                        `;
+                    }).join('');
+                }
+            }
+
+            // Recent threats table
+            const tbody = document.getElementById('sec-threats-tbody');
+            if (tbody) {
+                const list = Array.isArray(data.recentThreats) ? data.recentThreats : [];
+                if (!list.length) {
+                    tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-slate-400">No blocked threats recorded yet.</td></tr>';
+                } else {
+                    tbody.innerHTML = list.map(t => {
+                        const when = t.time ? new Date(t.time).toLocaleString() : '-';
+                        const ipClean = escSecHtml(t.ip || '-');
+                        return `
+                            <tr class="border-b border-white/5 hover:bg-white/[0.02]">
+                                <td class="text-xs text-slate-400 whitespace-nowrap">${escSecHtml(when)}</td>
+                                <td><span class="badge badge-red">${escSecHtml(t.type || 'THREAT')}</span></td>
+                                <td class="font-mono text-xs text-amber-300">${ipClean}</td>
+                                <td class="font-mono text-xs text-slate-300">${escSecHtml(t.path || '/')}</td>
+                                <td class="text-xs text-slate-400 max-w-[240px] truncate">${escSecHtml(t.detail || '')}</td>
+                                <td class="text-right">
+                                    ${t.ip && t.ip !== '127.0.0.1' && t.ip !== '::1'
+                                        ? `<button onclick="banIpFromSecurity('${ipClean}')" class="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 text-xs font-bold">Ban</button>`
+                                        : '<span class="text-xs text-slate-500">Local</span>'}
+                                </td>
+                            </tr>
+                        `;
+                    }).join('');
+                }
+            }
+        } catch (e) {
+            console.error('[SECURITY LOAD]', e);
+        }
+    }
+
+    async function saveSecurityShield() {
+        try {
+            const getChk = (id) => !!document.getElementById(id)?.checked;
+            const payload = {
+                blockClonerBots: getChk('sec_blockClonerBots'),
+                originLock: getChk('sec_originLock'),
+                frameProtection: getChk('sec_frameProtection'),
+                rateLimitEnabled: getChk('sec_rateLimitEnabled'),
+                rateLimitMax: Number(document.getElementById('sec_rateLimitMax')?.value || 150),
+                autoBanAttackers: getChk('sec_autoBanAttackers'),
+                domainLock: getChk('sec_domainLock'),
+                antiDevTools: getChk('sec_antiDevTools'),
+                devtoolsTrap: getChk('sec_devtoolsTrap'),
+                allowedDomains: document.getElementById('sec_allowedDomains')?.value || ''
+            };
+            const res = await fetch('/api/admin/security/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (data && data.success) {
+                if (typeof showToast === 'function') showToast('Security Shield rules updated!', 'success');
+                await loadSecurityShield();
+            } else {
+                if (typeof showToast === 'function') showToast(data?.message || 'Failed to save Security Shield', 'error');
+            }
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Error saving Security Shield: ' + e.message, 'error');
+        }
+    }
+
+    async function banIpFromSecurity(ipOverride) {
+        const inputEl = document.getElementById('sec_manualBanIp');
+        const reasonEl = document.getElementById('sec_manualBanReason');
+        const durEl = document.getElementById('sec_manualBanDuration');
+        const ip = String(ipOverride || inputEl?.value || '').trim();
+        if (!ip) {
+            if (typeof showToast === 'function') showToast('Enter an IP or CIDR range first', 'warning');
+            return;
+        }
+        try {
+            const res = await fetch('/api/admin/ip-ban', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    ip,
+                    action: 'ban',
+                    reason: reasonEl?.value?.trim() || '',
+                    durationHours: Number(durEl?.value || 0)
+                })
+            });
+            const data = await res.json();
+            if (data && data.success) {
+                if (!ipOverride && inputEl) inputEl.value = '';
+                if (!ipOverride && reasonEl) reasonEl.value = '';
+                if (typeof showToast === 'function') showToast(data.message || `IP ${ip} banned`, 'success');
+                await loadSecurityShield();
+            } else {
+                if (typeof showToast === 'function') showToast(data?.message || 'Invalid IP or CIDR format', 'error');
+            }
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('IP ban error: ' + e.message, 'error');
+        }
+    }
+
+    async function unbanIpFromSecurity(ip) {
+        if (!ip) return;
+        try {
+            const res = await fetch('/api/admin/ip-ban', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ip, action: 'unban' })
+            });
+            const data = await res.json();
+            if (data && data.success) {
+                if (typeof showToast === 'function') showToast(`IP ${ip} unbanned`, 'success');
+                await loadSecurityShield();
+                if (typeof loadUserIps === 'function' && document.getElementById('editUserId')?.value) loadUserIps();
+            } else {
+                if (typeof showToast === 'function') showToast(data?.message || 'Unban failed', 'error');
+            }
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Unban failed: ' + e.message, 'error');
+        }
+    }
+
+    async function clearAllBannedIps() {
+        if (!await customConfirm('Unban ALL blacklisted IPs and ranges?')) return;
+        try {
+            const res = await fetch('/api/admin/ip-bans/clear-all', { method: 'POST' });
+            const data = await res.json();
+            if (data && data.success) {
+                if (typeof showToast === 'function') showToast('All IPs unbanned', 'success');
+                await loadSecurityShield();
+            }
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Failed to unban all IPs', 'error');
+        }
+    }
+
+    async function banUserIdFromSecurity() {
+        const uid = document.getElementById('sec_banUserId')?.value?.trim();
+        const reason = document.getElementById('sec_banUserReason')?.value?.trim() || 'Violation of platform rules';
+        const durationHours = Number(document.getElementById('sec_banUserDuration')?.value || 0);
+        const banIpToo = !!document.getElementById('sec_banUserIpToo')?.checked;
+        if (!uid) {
+            if (typeof showToast === 'function') showToast('Enter a User ID first', 'warning');
+            return;
+        }
+        try {
+            const res = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ban: true, reason, durationHours, banIpToo })
+            });
+            const data = await res.json();
+            if (data && data.success) {
+                if (document.getElementById('sec_banUserId')) document.getElementById('sec_banUserId').value = '';
+                if (document.getElementById('sec_banUserReason')) document.getElementById('sec_banUserReason').value = '';
+                if (typeof showToast === 'function') showToast(`User ID ${uid} blocked` + (data.linkedIpBanned ? ` (+ IP ${data.linkedIpBanned})` : ''), 'success');
+                await loadSecurityShield();
+                if (typeof loadUsers === 'function') loadUsers(true);
+            } else {
+                if (typeof showToast === 'function') showToast(data?.message || 'Failed to block User ID', 'error');
+            }
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Block error: ' + e.message, 'error');
+        }
+    }
+
+    async function unbanUserIdFromSecurity(uid, linkedIp) {
+        if (!uid) return;
+        try {
+            const res = await fetch(`/api/admin/users/${encodeURIComponent(uid)}/ban`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ban: false, unbanIpToo: Boolean(linkedIp) })
+            });
+            const data = await res.json();
+            if (data && data.success) {
+                if (typeof showToast === 'function') showToast(`User ID ${uid} unbanned`, 'success');
+                await loadSecurityShield();
+                if (typeof loadUsers === 'function') loadUsers(true);
+            } else {
+                if (typeof showToast === 'function') showToast(data?.message || 'Failed to unban User ID', 'error');
+            }
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Unban error: ' + e.message, 'error');
+        }
+    }
+
+    async function clearSecurityThreatLogs() {
+        try {
+            const res = await fetch('/api/admin/security/clear-logs', { method: 'POST' });
+            const data = await res.json();
+            if (data && data.success) {
+                if (typeof showToast === 'function') showToast('Security counters & logs cleared', 'success');
+                await loadSecurityShield();
+            }
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Failed to clear logs', 'error');
+        }
+    }
+
+    async function loadLiveAnalytics() {
+        if (!getAdminToken()) return;
+        try {
+            const res = await fetch('/api/admin/analytics/summary');
+            const data = await res.json();
+            if (!data || !data.success || !data.summary) return;
+            const s = data.summary;
+            const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val); };
+            setTxt('an-active', `${s.active24h || 0} / ${s.active7d || 0}`);
+            setTxt('an-tools', `${s.numberChecks || 0} / ${s.bomberDispatches || 0}`);
+            setTxt('an-hosting', `${s.hostedBots || 0} / ${s.smsForwarders || 0}`);
+            setTxt('an-threats', s.threatsBlocked || 0);
+            setTxt('an-tokens', (s.totalTokens || 0).toLocaleString());
+            setTxt('an-gems', (s.totalGems || 0).toLocaleString());
+            setTxt('an-usd', '$' + Number(s.totalUsd || 0).toFixed(2));
+            setTxt('an-tx', (s.totalTxCount || 0).toLocaleString());
+            const upH = Math.floor((s.uptimeSeconds || 0) / 3600);
+            const upM = Math.floor(((s.uptimeSeconds || 0) % 3600) / 60);
+            setTxt('an-uptime', upH > 0 ? `${upH}h ${upM}m` : `${s.uptimeSeconds || 0}s`);
+            setTxt('an-mem', `${s.memoryMb || 0} / ${s.heapUsedMb || 0} MB`);
+            setTxt('an-users-stat', `${s.verifiedUsers || 0} / ${s.bannedUsers || 0}`);
+            setTxt('an-requests', (s.totalRequests || 0).toLocaleString());
+
+            const tbody = document.getElementById('an-top-users-tbody');
+            if (tbody) {
+                const top = Array.isArray(data.topUsers) ? data.topUsers : [];
+                if (!top.length) {
+                    tbody.innerHTML = '<tr><td colspan="6" class="text-center py-6 text-slate-400">No user data available yet.</td></tr>';
+                } else {
+                    tbody.innerHTML = top.map(u => `
+                        <tr class="border-b border-white/5">
+                            <td class="font-bold text-white">${escSecHtml(u.name || 'User')}${u.username ? ` <span class="text-xs text-slate-400">@${escSecHtml(u.username)}</span>` : ''}</td>
+                            <td class="font-mono text-xs text-slate-300">${escSecHtml(u.id)}</td>
+                            <td class="font-bold text-amber-300">${Number(u.tokens || 0).toLocaleString()}</td>
+                            <td class="font-bold text-emerald-300">${Number(u.gems || 0).toLocaleString()}</td>
+                            <td class="font-bold text-sky-300">$${Number(u.usd || 0).toFixed(2)}</td>
+                            <td>${u.verified ? '<span class="badge badge-green">Verified</span>' : '<span class="badge badge-gray">Standard</span>'}</td>
+                        </tr>
+                    `).join('');
+                }
+            }
+        } catch (e) {
+            console.error('[ANALYTICS LOAD]', e);
+        }
+    }
+
+    window.loadSecurityShield = loadSecurityShield;
+    window.saveSecurityShield = saveSecurityShield;
+    window.banIpFromSecurity = banIpFromSecurity;
+    window.unbanIpFromSecurity = unbanIpFromSecurity;
+    window.clearSecurityThreatLogs = clearSecurityThreatLogs;
+    window.loadLiveAnalytics = loadLiveAnalytics;
 </script>
 </body>
 

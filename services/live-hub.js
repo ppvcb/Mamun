@@ -150,6 +150,16 @@ function createLiveHub() {
             ? data.supportMessages[uid]
             : ((u && Array.isArray(u.messages)) ? u.messages : []);
 
+        const currentAdminId = String(
+            data?.apiKeys?.adminId || data?.settings?.adminId || data?.adminSettings?.adminId || process.env.ADMIN_ID || ''
+        ).trim();
+        const isAdminUser = Boolean(
+            u && (
+                (currentAdminId && currentAdminId !== '0' && String(u.id || uid).trim() === currentAdminId) ||
+                (!currentAdminId && (u.role === 'admin' || u.role === 'superadmin'))
+            )
+        );
+
         const userSummary = u ? {
             tokens: Number(u.balance_tokens ?? u.tokens ?? 0),
             Gems: Number(u.balance_Gems ?? u.Gems ?? u.gems ?? 0),
@@ -158,6 +168,8 @@ function createLiveHub() {
             adminVerified: !!u.adminVerified,
             banned: !!u.banned,
             role: u.role || 'user',
+            isAdmin: isAdminUser,
+            unlimitedBalance: isAdminUser,
             apiStatus: u.apiStatus || 'allow',
             invites: Number(u.invites || 0),
             dailyStreak: Number(u.dailyStreak || 0),

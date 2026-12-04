@@ -4,7 +4,7 @@
       "id": 123,
       "balance": 50,
       "balance_tokens": 50,
-      "joinedAt": 1796312293819,
+      "joinedAt": 1796399802306,
       "referrer": null,
       "lastDaily": 0,
       "tasksDone": [],
@@ -18,7 +18,7 @@
       "adminVerified": false,
       "isSuspended": false,
       "language": "en",
-      "lastActive": 1796312293882,
+      "lastActive": 1796399834884,
       "dailyStreak": 0,
       "usd": 0,
       "apiStatus": "allow",
@@ -27,11 +27,11 @@
           "type": "bonus",
           "amount": 50,
           "reward": "+50 Tokens",
-          "date": 1796312293820,
+          "date": 1796399802306,
           "detail": "Welcome Bonus"
         }
       ],
-      "referralCode": "ref_NTTVER",
+      "referralCode": "ref_O1V7A8",
       "country": "USA",
       "firstName": "Test",
       "lastName": "",
@@ -45,8 +45,8 @@
       "tokens": 5000,
       "gems": 100,
       "isPremium": true,
-      "registrationDate": "12/3/2026, 3:37:38 PM",
-      "lastActive": 1796312258396
+      "registrationDate": "12/4/2026, 3:56:30 PM",
+      "lastActive": 1796399790476
     }
   },
   "groups": {
@@ -55,16 +55,16 @@
       "title": "@AutosVerify",
       "type": "channel",
       "memberCount": 0,
-      "addedAt": 1796312278281,
-      "lastActive": 1796312278281
+      "addedAt": 1796399847762,
+      "lastActive": 1796399847762
     },
     "@AutosVerifyCh": {
       "id": "@AutosVerifyCh",
       "title": "@AutosVerifyCh",
       "type": "group",
       "memberCount": 0,
-      "addedAt": 1796312278281,
-      "lastActive": 1796312278281
+      "addedAt": 1796399847762,
+      "lastActive": 1796399847762
     }
   },
   "moderationStats": {
@@ -74,7 +74,7 @@
   "settings": {
     "dailyBonus": 50,
     "refBonus": 50,
-    "systemVersion": 1796312293884,
+    "systemVersion": 1796399851737,
     "taskReward": 10,
     "adReward": 5,
     "zeroBalanceAdReward": 5,
@@ -162,7 +162,7 @@
       "amount": 500,
       "type": "deposit",
       "status": "completed",
-      "timestamp": "12/3/2026, 3:37:38 PM"
+      "timestamp": "12/4/2026, 3:56:30 PM"
     }
   ],
   "serverLogs": [],
@@ -422,9 +422,23 @@
       "deleteChatMemberAddedToAttachmentMenu": false,
       "deleteChatMemberCanJoinGroups": false,
       "deleteChatMemberCanReadAllGroupMessages": false,
-      "deleteChatMemberSupportsInlineQueries": false
+      "deleteChatMemberSupportsInlineQueries": false,
+      "welcomeMessage": true,
+      "welcomeMessageText": "👋 Welcome {name} to {title}!"
     },
-    "_sessionSecret": "e502f0508ffb30a418340dce861dbfad8afa01108bd7f085ec080927d50bd865",
+    "securityShield": {
+      "blockClonerBots": true,
+      "originLock": true,
+      "frameProtection": true,
+      "rateLimitEnabled": true,
+      "rateLimitMax": 150,
+      "autoBanAttackers": true,
+      "domainLock": true,
+      "antiDevTools": true,
+      "devtoolsTrap": false,
+      "allowedDomains": []
+    },
+    "_sessionSecret": "72011a6a846977d826750ccea1a39f2fc0137c240fa10390361105769e48516a",
     "aiAgents": [
       {
         "id": "jarvis-core",
@@ -443,11 +457,20 @@
           "groups": true,
           "settings": true
         },
-        "createdAt": 1796312277567,
-        "updatedAt": 1796312277567
+        "createdAt": 1796399846984,
+        "updatedAt": 1796399846984
       }
     ],
-    "activeAgentId": "jarvis-core"
+    "activeAgentId": "jarvis-core",
+    "dbAutoBackup": {
+      "enabled": false,
+      "backupDays": 1,
+      "backupTime": "06:00",
+      "keep": 1,
+      "lastBackupAt": 0,
+      "lastBackupFile": "",
+      "nextBackupAt": 0
+    }
   },
   "featureFlags": {
     "tempMail": true,
@@ -587,5 +610,7 @@
   "pyrogramBots": {
     "bots": {},
     "billingHistory": []
-  }
+  },
+  "bannedIps": [],
+  "bannedIpDetails": {}
 }

@@ -579,6 +579,10 @@ function apiFetch(url, options = {}) {
     if (!options.headers['X-User-Id'] && !options.headers['x-user-id']) {
         options.headers['X-User-Id'] = String(userId);
     }
+    const tgInit = window.Telegram?.WebApp?.initData;
+    if (tgInit && !options.headers['X-Telegram-Init-Data'] && !options.headers['x-telegram-init-data']) {
+        options.headers['X-Telegram-Init-Data'] = String(tgInit);
+    }
 
     // Auto-inject Content-Type ONLY for JSON body — NEVER for FormData
     // FormData needs browser to set multipart/boundary automatically
@@ -627,11 +631,54 @@ window._liveSyncConnected = false;
 window._liveSocket = null;
 window._liveEventSource = null;
 
+function isUnlimitedAdminClient() {
+    return Boolean(typeof userData === 'object' && userData && (
+        userData.unlimitedBalance === true ||
+        userData.isAdmin === true ||
+        userData.role === 'admin' ||
+        userData.role === 'superadmin'
+    ));
+}
+window.isUnlimitedAdminClient = isUnlimitedAdminClient;
+
+function sanitizePublicName(raw) {
+    const cleaned = String(raw || '')
+        .replace(/@+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned || /^admin$/i.test(cleaned)) return 'Member';
+    return cleaned;
+}
+
+function _escHtmlSafe(str) {
+    return String(str == null ? '' : str).replace(/[&<>"']/g, m => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    })[m]);
+}
+
 function _applyLiveUserPatch(patch) {
     if (!patch || typeof patch !== 'object' || typeof userData === 'undefined') return;
     let balanceChanged = false;
     let tasksChanged = false;
     let historyChanged = false;
+
+    const prevAdmin = isUnlimitedAdminClient();
+    if (typeof patch.role === 'string' && userData.role !== patch.role) {
+        userData.role = patch.role;
+        balanceChanged = true;
+    }
+    if (typeof patch.isAdmin === 'boolean' && userData.isAdmin !== patch.isAdmin) {
+        userData.isAdmin = patch.isAdmin;
+        balanceChanged = true;
+    }
+    if (typeof patch.unlimitedBalance === 'boolean' && userData.unlimitedBalance !== patch.unlimitedBalance) {
+        userData.unlimitedBalance = patch.unlimitedBalance;
+        balanceChanged = true;
+    }
 
     if (typeof patch.tokens === 'number' && userData.tokens !== Math.max(0, patch.tokens)) {
         userData.tokens = Math.max(0, patch.tokens);
@@ -645,6 +692,7 @@ function _applyLiveUserPatch(patch) {
         userData.usd = Math.max(0, patch.usd);
         balanceChanged = true;
     }
+    if (prevAdmin !== isUnlimitedAdminClient()) balanceChanged = true;
     if (typeof patch.verified === 'boolean') userData.verified = patch.verified;
     if (typeof patch.adminVerified === 'boolean') userData.adminVerified = patch.adminVerified;
     if (typeof patch.banned === 'boolean') {
@@ -2224,6 +2272,7 @@ function formatCurrencyAmount(amount, cur) {
 }
 
 function hasSufficientBalance(cur, amount) {
+    if (isUnlimitedAdminClient()) return true;
     if (cur === 'tokens' || cur === 'TC') return (userData.tokens || 0) >= amount;
     if (cur === 'Gems' || cur === 'gems') return (userData.Gems || 0) >= amount;
     if (cur === 'usd' || cur === 'USD') return (userData.usd || 0) >= amount;
@@ -2234,9 +2283,10 @@ function updateExchangeBalances() {
     const t = document.getElementById('exBalTokens');
     const j = document.getElementById('exBalGems');
     const u = document.getElementById('exBalUsd');
-    if (t) t.textContent = formatCompact(userData.tokens || 0);
-    if (j) j.textContent = formatCompact(userData.Gems || 0);
-    if (u) u.textContent = formatUsd(userData.usd || 0);
+    const adminUnlimited = isUnlimitedAdminClient();
+    if (t) t.textContent = adminUnlimited ? '∞' : formatCompact(userData.tokens || 0);
+    if (j) j.textContent = adminUnlimited ? '∞' : formatCompact(userData.Gems || 0);
+    if (u) u.textContent = adminUnlimited ? '∞' : formatUsd(userData.usd || 0);
 }
 
 function updateExchangePreview() {
@@ -2495,8 +2545,10 @@ function openCryptoPayment(methodId) {
     const qrImg = document.getElementById('cpQrImg');
     if (meta.qr) {
         qrImg.src = meta.qr;
+        qrImg.style.display = 'inline-block';
         qrBox.style.display = 'block';
     } else {
+        qrImg.style.display = 'none';
         qrBox.style.display = 'none';
     }
 
@@ -3774,6 +3826,7 @@ async function claimGiftReward(giftId) {
 // ==========================================
 
 function checkZeroBalanceAdTrigger(requiredAmount = 1) {
+    if (isUnlimitedAdminClient()) return false;
     const currentTokens = userData.tokens || 0;
     if (currentTokens < requiredAmount) {
         if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('warning');
@@ -4132,18 +4185,26 @@ function renderPodiumLeaderboard(type, period, ids) {
         const podiumOrder = [1, 0, 2]; // index 1 (2nd), index 0 (1st), index 2 (3rd)
 
         const isMonth = (period === 'month');
+        const cfg = (data && data.rewardConfig) || {};
+        const monthlyRewardsArr = Array.isArray(cfg.monthlyRewards) && cfg.monthlyRewards.length >= 10
+            ? cfg.monthlyRewards
+            : [50, 45, 40, 35, 30, 25, 20, 15, 10, 5];
+        const weeklyRewardsArr = Array.isArray(cfg.weeklyRewards) && cfg.weeklyRewards.length >= 10
+            ? cfg.weeklyRewards
+            : [10, 8, 6, 5, 4, 3, 2, 1, 1, 1];
+        const activeRewardsArr = isMonth ? monthlyRewardsArr : weeklyRewardsArr;
         const styles = [
             {
                 color: '#f59e0b', size: 76, badge: '#1', showCrown: true, width: '33.33%',
-                reward: type === 'quiz' ? '800 TC' : (isMonth ? '50 💎' : '10 💎')
+                reward: type === 'quiz' ? '800 TC' : `${activeRewardsArr[0] ?? (isMonth ? 50 : 10)} TC`
             }, // 1st
             {
                 color: '#cbd5e1', size: 60, badge: '#2', showCrown: false, width: '33.33%',
-                reward: type === 'quiz' ? '600 TC' : (isMonth ? '45 💎' : '8 💎')
+                reward: type === 'quiz' ? '600 TC' : `${activeRewardsArr[1] ?? (isMonth ? 45 : 8)} TC`
             }, // 2nd
             {
                 color: '#d97706', size: 60, badge: '#3', showCrown: false, width: '33.33%',
-                reward: type === 'quiz' ? '400 TC' : (isMonth ? '40 💎' : '6 💎')
+                reward: type === 'quiz' ? '400 TC' : `${activeRewardsArr[2] ?? (isMonth ? 40 : 6)} TC`
             }  // 3rd
         ];
 
@@ -4155,7 +4216,7 @@ function renderPodiumLeaderboard(type, period, ids) {
         podiumOrder.forEach(idx => {
             const u = top3[idx];
             const style = styles[idx];
-            const displayReward = (u && u.reward) ? u.reward : style.reward;
+            const displayReward = (u && u.reward) ? _escHtmlSafe(String(u.reward).replace(/💎/g, 'TC')) : style.reward;
             // Podium step heights for visual hierarchy
             const podiumHeights = [180, 140, 120]; // 1st taller, 2nd medium, 3rd shorter
             const podiumHeight = podiumHeights[idx];
@@ -4177,18 +4238,20 @@ function renderPodiumLeaderboard(type, period, ids) {
                 return;
             }
 
-            const avatarUrl = u.photo_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(u.name)}&background=random&color=fff&size=80`;
+            const cleanName = sanitizePublicName(u.name);
+            const safeName = _escHtmlSafe(cleanName);
+            const avatarUrl = u.photo_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=random&color=fff&size=80`;
             const glowClass = style.showCrown ? 'box-shadow: 0 0 20px rgba(245,158,11,0.6), 0 4px 12px rgba(0,0,0,0.5);' : 'box-shadow: 0 4px 12px rgba(0,0,0,0.5);';
-            const isCurrentUser = String(u.id) === String(userData.id);
+            const isCurrentUser = Boolean(u.isSelf || (u.id !== undefined && String(u.id) === String(userData.id)));
 
             podiumHTML += `
                 <div style="display: flex; flex-direction: column; align-items: center; width: ${style.width}; min-height: ${podiumHeight}px; justify-content: flex-end; padding-bottom: 8px;">
                     ${style.showCrown ? '<i class="fas fa-crown" style="color: #f59e0b; font-size: 28px; margin-bottom: -8px; z-index: 10; text-shadow: 0 2px 10px rgba(245,158,11,0.5);"></i>' : '<div style="height: 20px;"></div>'}
                     <div style="position: relative; margin-bottom: 12px; z-index: 5;">
-                        <img src="${avatarUrl}" style="width: ${style.size}px; height: ${style.size}px; border-radius: 50%; border: 3px solid ${isCurrentUser ? '#22c55e' : style.color}; object-fit: cover; ${glowClass}" onerror="this.src='https://ui-avatars.com/api/?name=${encodeURIComponent(u.name)}&background=f59e0b&color=000&size=80'">
+                        <img src="${avatarUrl}" style="width: ${style.size}px; height: ${style.size}px; border-radius: 50%; border: 3px solid ${isCurrentUser ? '#22c55e' : style.color}; object-fit: cover; ${glowClass}" onerror="this.src='https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=f59e0b&color=000&size=80'">
                         <div style="position: absolute; bottom: -8px; left: 50%; transform: translateX(-50%); background: ${style.showCrown ? '#f59e0b' : '#fff'}; color: #000; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.3);">${style.badge}</div>
                     </div>
-                    <div style="font-size: 13px; font-weight: 800; color: ${isCurrentUser ? '#22c55e' : '#fff'}; margin-bottom: 4px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; padding: 0 4px;">${u.name}${isCurrentUser ? ' ✓' : ''}</div>
+                    <div style="font-size: 13px; font-weight: 800; color: ${isCurrentUser ? '#22c55e' : '#fff'}; margin-bottom: 4px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; padding: 0 4px;">${safeName}${isCurrentUser ? ' ✓' : ''}</div>
                     <div style="display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 13px; font-weight: 800; color: ${type === 'quiz' ? '#22c55e' : '#f59e0b'}; margin-bottom: 8px;">
                         ${scoreIcon}
                         ${formatCompact(u.score || 0)}
@@ -4199,42 +4262,25 @@ function renderPodiumLeaderboard(type, period, ids) {
 
         podiumEl.innerHTML = podiumHTML;
 
-        // Update Reward Info Panel
+        // Update Reward Info Panel (Token Prize Pool controlled from Admin Panel)
         if (type === 'refer' || type === 'earn') {
             const rewardListEl = document.getElementById('referralRewardList');
             if (rewardListEl) {
-                const isMonth = (period === 'month');
-                const prizes = isMonth
-                    ? [
-                        ['🥇 1st Place', '50 💎'],
-                        ['🥈 2nd Place', '45 💎'],
-                        ['🥉 3rd Place', '40 💎'],
-                        ['4th Place', '35 💎'],
-                        ['5th Place', '30 💎'],
-                        ['6th Place', '25 💎'],
-                        ['7th Place', '20 💎'],
-                        ['8th Place', '15 💎'],
-                        ['9th Place', '10 💎'],
-                        ['10th Place', '5 💎']
-                      ]
-                    : [
-                        ['🥇 1st Place', '10 💎'],
-                        ['🥈 2nd Place', '8 💎'],
-                        ['🥉 3rd Place', '6 💎'],
-                        ['4th Place', '5 💎'],
-                        ['5th Place', '4 💎'],
-                        ['6th Place', '3 💎'],
-                        ['7th Place', '2 💎'],
-                        ['8th Place', '1 💎'],
-                        ['9th Place', '1 💎'],
-                        ['10th Place', '1 💎']
-                      ];
+                const rankLabels = [
+                    '🥇 1st Place', '🥈 2nd Place', '🥉 3rd Place',
+                    '4th Place', '5th Place', '6th Place',
+                    '7th Place', '8th Place', '9th Place', '10th Place'
+                ];
+                const prizes = rankLabels.map((label, idx) => {
+                    const amt = Number(activeRewardsArr[idx] || 0);
+                    return [label, `${amt} TC`];
+                });
                 rewardListEl.innerHTML = prizes.map(([rank, prize]) =>
                     `<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-bottom:1px solid rgba(255,255,255,0.05);">
                         <span>${rank}</span>
-                        <span style="color:#a78bfa; font-weight:700; display:flex; align-items:center; gap:4px;">${prize} <i class="fas fa-gem" style="font-size:11px; color:#a78bfa;"></i></span>
+                        <span style="color:#f59e0b; font-weight:700; display:flex; align-items:center; gap:5px;">${prize} <i class="fas fa-coins" style="font-size:11px; color:#f59e0b;"></i></span>
                     </div>`
-                ).join('') + `<div style="font-size:11px; color:#a1a1aa; margin-top:8px; text-align:center;">💎 Gems automatically paid at end of ${isMonth ? 'month' : 'week'}</div>`;
+                ).join('') + `<div style="font-size:11px; color:#a1a1aa; margin-top:8px; text-align:center;">🪙 Tokens (TC) automatically paid at end of ${isMonth ? 'month' : 'week'}</div>`;
             }
         }
 
@@ -4242,14 +4288,16 @@ function renderPodiumLeaderboard(type, period, ids) {
         if (others.length > 0) {
             let html = others.slice(0, 96).map((u, i) => {
                 const rank = i + 4;
-                const isMe = String(u.id) === String(userData.id);
+                const cleanName = sanitizePublicName(u.name);
+                const safeName = _escHtmlSafe(cleanName);
+                const isMe = Boolean(u.isSelf || (u.id !== undefined && String(u.id) === String(userData.id)));
 
                 return `
                     <div class="lead-row" style="background: var(--bg-card); border-radius: 16px; margin-bottom: 0; padding: 12px 16px; display: flex; align-items: center; gap: 12px; border: 1px solid var(--border-color); ${isMe ? 'border-color: #f59e0b; background: rgba(245,158,11,0.05);' : ''}">
                         <div style="font-size: 14px; font-weight: 800; color: var(--text-sub); width: 24px; text-align: center;">${rank}</div>
-                        <img src="${u.photo_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(u.name)}&background=random&color=fff&size=40`}" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover;">
+                        <img src="${u.photo_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=random&color=fff&size=40`}" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover;">
                         <div style="flex-grow: 1;">
-                            <div style="font-size: 14px; font-weight: 700; color: #fff;">${u.name}${isMe ? ' <span style="color:#f59e0b; font-size:10px;">(YOU)</span>' : ''}</div>
+                            <div style="font-size: 14px; font-weight: 700; color: #fff;">${safeName}${isMe ? ' <span style="color:#f59e0b; font-size:10px;">(YOU)</span>' : ''}</div>
                         </div>
                         <div style="display: flex; align-items: center; gap: 6px; font-weight: 800; color: #fff;">
                             ${scoreIcon}
@@ -4279,7 +4327,7 @@ function renderPodiumLeaderboard(type, period, ids) {
             // If user has a score but rank is null, find rank from top array
             if (!userRank && userScore > 0) {
                 const myId = String(userData.id);
-                const myIdx = (data.top || []).findIndex(u => String(u.id) === myId);
+                const myIdx = (data.top || []).findIndex(u => u.isSelf || (u.id !== undefined && String(u.id) === myId));
                 if (myIdx >= 0) userRank = myIdx + 1;
                 else userRank = (data.top || []).length + 1; // Approximate outside top 100
             }
@@ -4363,7 +4411,9 @@ function renderGenericLeaderboard(type, listId) {
             else if (rank === 2) rankClass = 'rank-2';
             else if (rank === 3) rankClass = 'rank-3';
 
-            const isMe = String(u.id) === String(userData.id);
+            const cleanName = sanitizePublicName(u.name);
+            const safeName = _escHtmlSafe(cleanName);
+            const isMe = Boolean(u.isSelf || (u.id !== undefined && String(u.id) === String(userData.id)));
 
             const scoreLabel = type === 'earn' ? 'TOKENS' : 'REFERRALS';
             const scoreValue = u.score || 0;
@@ -4372,11 +4422,10 @@ function renderGenericLeaderboard(type, listId) {
             <div class="lead-row" style="${isMe ? 'border: 1px solid #f59e0b; background: rgba(245,158,11,0.08);' : ''}">
                 <div class="lead-rank ${rankClass}">#${rank}</div>
                 <div class="lead-avatar">
-                   <img src="${u.photo_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(u.name)}&background=random&color=fff&size=40`}" style="width:100%; height:100%; object-fit:cover; border-radius:50%;" onerror="this.src='https://ui-avatars.com/api/?name=${encodeURIComponent(u.name)}&background=f59e0b&color=000&size=40'">
+                   <img src="${u.photo_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=random&color=fff&size=40`}" style="width:100%; height:100%; object-fit:cover; border-radius:50%;" onerror="this.src='https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=f59e0b&color=000&size=40'">
                 </div>
                 <div class="lead-info">
-                    <div class="lead-name">${u.name}${isMe ? ' <span style="color:#f59e0b;font-size:10px;">YOU</span>' : ''}</div>
-                    <div class="lead-uid">ID: ${u.id}</div>
+                    <div class="lead-name">${safeName}${isMe ? ' <span style="color:#f59e0b;font-size:10px;">YOU</span>' : ''}</div>
                 </div>
                 <div class="lead-count-box">
                     <div class="lead-count">${scoreLabel === 'TOKENS' ? formatCompact(scoreValue) : scoreValue}</div>
@@ -4457,21 +4506,22 @@ function renderReferralHistory() {
             container.innerHTML = data.referrals.map(h => {
                 const date = new Date(h.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
                 const time = new Date(h.date).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-                // ✅ FIX: Show profile photo if available, else colored initial avatar
-                const avatarUrl = h.photo_url || `/api/proxy-avatar?userId=${h.userId}`;
-                const avatarHtml = `<img src="${avatarUrl}" style="width:36px;height:36px;border-radius:50%;object-fit:cover;border:2px solid var(--border-color)" onerror="this.outerHTML='<div style=\'width:36px;height:36px;background:linear-gradient(135deg,#f59e0b,#d97706);border-radius:50%;display:flex;align-items:center;justify-content:center;color:#000;font-weight:800;font-size:14px;\'>${h.name.charAt(0).toUpperCase()}</div>'">`;
+                const cleanRefName = sanitizePublicName(h.name);
+                const safeRefName = _escHtmlSafe(cleanRefName);
+                const avatarUrl = h.photo_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanRefName)}&background=f59e0b&color=000&size=80`;
+                const avatarHtml = `<img src="${avatarUrl}" style="width:36px;height:36px;border-radius:50%;object-fit:cover;border:2px solid var(--border-color)" onerror="this.src='https://ui-avatars.com/api/?name=${encodeURIComponent(cleanRefName)}&background=f59e0b&color=000&size=80'">`;
                 return `
                 <div style="display:flex; justify-content:space-between; align-items:center; padding:12px; border-bottom:1px solid var(--border-color)">
                     <div style="display:flex; gap:10px; align-items:center">
                         ${avatarHtml}
                         <div>
-                            <div style="font-size:13px; font-weight:700; color:var(--text-main)">${h.name}</div>
+                            <div style="font-size:13px; font-weight:700; color:var(--text-main)">${safeRefName}</div>
                             <div style="font-size:10px; color:var(--text-sub)">${date} • ${time}</div>
                         </div>
                     </div>
                     <div style="text-align:right">
-                        <div style="font-size:10px; color:${h.status === 'Verified' ? '#22c55e' : '#f59e0b'}">${h.status}</div>
-                        <div style="font-size:12px; font-weight:800; color:var(--text-main)">${h.reward}</div>
+                        <div style="font-size:10px; color:${h.status === 'Verified' ? '#22c55e' : '#f59e0b'}">${_escHtmlSafe(h.status || '')}</div>
+                        <div style="font-size:12px; font-weight:800; color:var(--text-main)">${_escHtmlSafe(h.reward || '')}</div>
                     </div>
                 </div>
             `}).join('');
@@ -4800,9 +4850,10 @@ function updateTrafficQtyManual(val) {
 }
 
 function setTrafficMax() {
+    const adminUnlimited = isUnlimitedAdminClient();
     const gems = parseFloat(userData?.Gems || userData?.gems || 0);
-    const maxVisitors = Math.floor(gems / _trafficCostPerHundred) * 100;
-    if (maxVisitors < 100) { showToast('Insufficient Gems!', 'error'); return; }
+    const maxVisitors = adminUnlimited ? 10000 : (Math.floor(gems / _trafficCostPerHundred) * 100);
+    if (!adminUnlimited && maxVisitors < 100) { showToast('Insufficient Gems!', 'error'); return; }
     const slider = document.getElementById('trafficQtySlider');
     const display = document.getElementById('trafficQtyDisplay');
     const manual = document.getElementById('trafficQtyManual');
@@ -4814,6 +4865,7 @@ function setTrafficMax() {
 }
 
 function updateTrafficPreview() {
+    const adminUnlimited = isUnlimitedAdminClient();
     const qty = parseInt(document.getElementById('trafficQtySlider')?.value || 100);
     const totalGems = Math.ceil((qty / 100) * _trafficCostPerHundred);
     const gems = parseFloat(userData?.Gems || userData?.gems || 0);
@@ -4822,11 +4874,11 @@ function updateTrafficPreview() {
     if (el('trafficCostQty')) el('trafficCostQty').textContent = qty.toLocaleString();
     if (el('trafficCostPerUnit')) el('trafficCostPerUnit').textContent = `${_trafficCostPerHundred} Gem per 100`;
     if (el('trafficTotalCost')) el('trafficTotalCost').textContent = totalGems + ' Gems';
-    if (el('trafficUserGems')) el('trafficUserGems').textContent = gems.toFixed(2) + ' Gems';
+    if (el('trafficUserGems')) el('trafficUserGems').textContent = adminUnlimited ? '∞ Gems' : (gems.toFixed(2) + ' Gems');
 
     const btn = el('trafficSubmitBtn');
     if (btn) {
-        const canBuy = gems >= totalGems;
+        const canBuy = adminUnlimited || gems >= totalGems;
         btn.style.opacity = canBuy ? '1' : '0.5';
         btn.style.pointerEvents = canBuy ? 'auto' : 'none';
     }
@@ -5004,6 +5056,8 @@ async function registerAndFetchUser() {
             userData.verified = data.verified || false;
             userData.adminVerified = data.adminVerified || false;
             userData.role = data.role || userData.role || 'user';
+            userData.isAdmin = Boolean(data.isAdmin);
+            userData.unlimitedBalance = Boolean(data.unlimitedBalance);
             userData.apiStatus = data.apiStatus || 'allow';
 
             // SOFT API KEY SYNC: Trust the server if it explicitly sends a key, 
@@ -5391,12 +5445,14 @@ function renderFullHistory() {
                 subInfo = `<div style="font-size:10px;color:#06b6d4;margin-top:3px;">${fromAmt} ${String(fromAsset).toUpperCase()} → ${toAmt} ${String(toAsset).toUpperCase()}</div>`;
             }
         }
-        // Transfer: show to/from user
+        // Transfer: show to/from user (mask Admin sender without numeric ID)
         if (itemType === 'transfer_out' && item.toUser) {
             const feeTxt = (item.fee && item.fee > 0) ? ` (fee: ${item.fee} ${asset.toUpperCase()})` : '';
-            subInfo = `<div style="font-size:10px;color:rgba(255,255,255,0.45);margin-top:3px;">To: #${item.toUser}${feeTxt}</div>`;
+            subInfo = `<div style="font-size:10px;color:rgba(255,255,255,0.45);margin-top:3px;">To: #${_escHtmlSafe(item.toUser)}${feeTxt}</div>`;
         } else if (itemType === 'transfer_in' && item.fromUser) {
-            subInfo = `<div style="font-size:10px;color:rgba(255,255,255,0.45);margin-top:3px;">From: #${item.fromUser}</div>`;
+            const isAdminFrom = Boolean(item.isAdminSender || /^admin$/i.test(String(item.fromUser).trim()));
+            const fromTxt = isAdminFrom ? 'Admin' : ('#' + _escHtmlSafe(item.fromUser));
+            subInfo = `<div style="font-size:10px;color:rgba(255,255,255,0.45);margin-top:3px;">From: ${fromTxt}</div>`;
         }
 
         return `
@@ -5419,52 +5475,55 @@ function renderFullHistory() {
     }).join('');
 }
 
-// Load broadcast messages with real live user activity data
+// Load broadcast messages with real live user activity data (zero @username / ID tracking)
 function loadBroadcast() {
     const track = document.getElementById('broadcastTrack');
     if (!track) return;
 
-    // Default messages with username
+    // Default messages without @username
     const defaultMessages = [
-        '💰 <span class="bcp-user">@Riad</span> Netflix <span style="color:#ef4444; font-weight:700;">-50 TC</span>',
-        '⭐ <span class="bcp-user">@Ali</span> Task Reward <span style="color:#22c55e; font-weight:700;">+25 TC</span>',
-        '🛒 <span class="bcp-user">@Mamun</span> Spotify <span style="color:#ef4444; font-weight:700;">-40 TC</span>',
-        '⭐ <span class="bcp-user">@Karim</span> Referral Bonus <span style="color:#22c55e; font-weight:700;">+50 TC</span>',
-        '🔀 <span class="bcp-user">@Hasan</span> Exchanged 100 TC → 1 Gems <span style="color:#06b6d4; font-weight:700;">Exchanged</span>',
-        '📧 <span class="bcp-user">@Rahim</span> Temp Mail <span style="color:#ef4444; font-weight:700;">-10 TC</span>',
-        '💎 <span class="bcp-user">@Jodu</span> Daily Bonus <span style="color:#22c55e; font-weight:700;">+15 Gems</span>',
-        '🚀 <span class="bcp-user">@Kodu</span> ChatGPT <span style="color:#ef4444; font-weight:700;">-15 TC</span>'
+        '💰 <span class="bcp-user">Riad</span> Netflix <span style="color:#ef4444; font-weight:700;">-50 TC</span>',
+        '⭐ <span class="bcp-user">Ali</span> Task Reward <span style="color:#22c55e; font-weight:700;">+25 TC</span>',
+        '🛒 <span class="bcp-user">Mamun</span> Spotify <span style="color:#ef4444; font-weight:700;">-40 TC</span>',
+        '⭐ <span class="bcp-user">Karim</span> Referral Bonus <span style="color:#22c55e; font-weight:700;">+50 TC</span>',
+        '🔀 <span class="bcp-user">Hasan</span> Exchanged 100 TC → 1 Gems <span style="color:#06b6d4; font-weight:700;">Exchanged</span>',
+        '📧 <span class="bcp-user">Rahim</span> Temp Mail <span style="color:#ef4444; font-weight:700;">-10 TC</span>',
+        '💎 <span class="bcp-user">Jodu</span> Daily Bonus <span style="color:#22c55e; font-weight:700;">+15 Gems</span>',
+        '🚀 <span class="bcp-user">Kodu</span> ChatGPT <span style="color:#ef4444; font-weight:700;">-15 TC</span>'
     ];
 
     apiFetch('/api/user-activity')
         .then(r => r.json())
         .then(data => {
             if (data.success && data.activities && data.activities.length > 0) {
-                const activityMessages = data.activities.slice(0, 12).map(activity => {
-                    let user = activity.username || activity.user || 'User';
-                    user = user.replace(/^@/, '');
-                    const userSpan = `<span class="bcp-user">@${user}</span>`;
+                const activityMessages = data.activities
+                    .filter(activity => !/^admin$/i.test(String(activity.username || activity.user || '').replace(/@+/g, '').trim()))
+                    .slice(0, 12)
+                    .map(activity => {
+                        const rawUser = String(activity.username || activity.user || 'Member').replace(/@+/g, '').trim() || 'Member';
+                        const safeUser = _escHtmlSafe(rawUser);
+                        const userSpan = `<span class="bcp-user">${safeUser}</span>`;
 
-                    const action = activity.action;
-                    const item = activity.item || 'Activity';
-                    const amount = Math.abs(activity.amount || 0);
-                    const currency = activity.currency || 'TC';
+                        const action = activity.action;
+                        const cleanItem = String(activity.item || 'Activity').replace(/@+/g, '').trim();
+                        const amount = Math.abs(activity.amount || 0);
+                        const currency = _escHtmlSafe(activity.currency || 'TC');
 
-                    if (action === 'exchange' || item.toLowerCase().includes('exchange')) {
-                        return `🔀 ${userSpan} ${item} <span style="color:#06b6d4; font-weight:700;">Exchanged</span>`;
-                    } else if (action === 'reward' || action === 'earn' || action === 'transfer_in') {
-                        return `⭐ ${userSpan} ${item} <span style="color:#22c55e; font-weight:700;">+${amount} ${currency}</span>`;
-                    } else if (action === 'spend' || action === 'purchase' || action === 'transfer_out') {
-                        const shortItem = item.replace('purchased ', '').replace('bought ', '').replace('generated ', '');
-                        return `💰 ${userSpan} ${shortItem} <span style="color:#ef4444; font-weight:700;">-${amount} ${currency}</span>`;
-                    } else {
-                        const sign = amount >= 0 ? '+' : '-';
-                        const color = amount >= 0 ? '#22c55e' : '#ef4444';
-                        return `🔥 ${userSpan} ${item} <span style="color:${color}; font-weight:700;">${sign}${amount} ${currency}</span>`;
-                    }
-                });
+                        if (action === 'exchange' || cleanItem.toLowerCase().includes('exchange')) {
+                            return `🔀 ${userSpan} ${_escHtmlSafe(cleanItem)} <span style="color:#06b6d4; font-weight:700;">Exchanged</span>`;
+                        } else if (action === 'reward' || action === 'earn' || action === 'transfer_in') {
+                            return `⭐ ${userSpan} ${_escHtmlSafe(cleanItem)} <span style="color:#22c55e; font-weight:700;">+${amount} ${currency}</span>`;
+                        } else if (action === 'spend' || action === 'purchase' || action === 'transfer_out') {
+                            const shortItem = cleanItem.replace('purchased ', '').replace('bought ', '').replace('generated ', '');
+                            return `💰 ${userSpan} ${_escHtmlSafe(shortItem)} <span style="color:#ef4444; font-weight:700;">-${amount} ${currency}</span>`;
+                        } else {
+                            const sign = amount >= 0 ? '+' : '-';
+                            const color = amount >= 0 ? '#22c55e' : '#ef4444';
+                            return `🔥 ${userSpan} ${_escHtmlSafe(cleanItem)} <span style="color:${color}; font-weight:700;">${sign}${amount} ${currency}</span>`;
+                        }
+                    });
 
-                track.innerHTML = activityMessages.map(m => `<span class="bcp-item">${m}</span>`).join('');
+                track.innerHTML = (activityMessages.length > 0 ? activityMessages : defaultMessages).map(m => `<span class="bcp-item">${m}</span>`).join('');
             } else {
                 track.innerHTML = defaultMessages.map(m => `<span class="bcp-item">${m}</span>`).join('');
             }
@@ -5611,11 +5670,14 @@ function renderRecentActivity(history) {
         if (itemType === 'transfer_out') {
             const toId = item.toUser || item.to || '';
             const feeInfo = (item.fee && item.fee > 0) ? ` • fee: ${item.fee} ${asset.toUpperCase()}` : '';
-            if (toId) subInfo = `<div style="font-size:10px;color:rgba(255,255,255,0.4);margin-top:2px;">To: #${toId}${feeInfo}</div>`;
+            if (toId) subInfo = `<div style="font-size:10px;color:rgba(255,255,255,0.4);margin-top:2px;">To: #${_escHtmlSafe(toId)}${feeInfo}</div>`;
         } else if (itemType === 'transfer_in') {
             const fromId = item.fromUser || item.from || '';
-            if (fromId && typeof fromId === 'string' && fromId.length < 20) {
-                subInfo = `<div style="font-size:10px;color:rgba(255,255,255,0.4);margin-top:2px;">From: #${fromId}</div>`;
+            const isAdminFrom = Boolean(item.isAdminSender || /^admin$/i.test(String(fromId).trim()));
+            if (isAdminFrom) {
+                subInfo = `<div style="font-size:10px;color:rgba(255,255,255,0.4);margin-top:2px;">From: Admin</div>`;
+            } else if (fromId && typeof fromId === 'string' && fromId.length < 20) {
+                subInfo = `<div style="font-size:10px;color:rgba(255,255,255,0.4);margin-top:2px;">From: #${_escHtmlSafe(fromId)}</div>`;
             }
         } else if (itemType === 'exchange' || itemType === 'exchange_out') {
             const fA = item.fromAmount || '', fC = item.exchangeFrom || '';
@@ -5827,6 +5889,7 @@ function formatCompact(num) {
 
 function renderBalances() {
     const isRestrictedGuest = featureFlags?.requireTelegram === true && isDemoMode;
+    const adminUnlimited = !isRestrictedGuest && isUnlimitedAdminClient();
     const tokens = isRestrictedGuest ? 0 : Math.max(0, userData.tokens || 0);
     const gems = isRestrictedGuest ? 0 : Math.max(0, userData.Gems || 0);
     const usd = isRestrictedGuest ? 0 : Math.max(0, userData.usd || 0);
@@ -5834,18 +5897,18 @@ function renderBalances() {
     const rawName = userData.firstName || userData.username || _tgUser.first_name || 'Guest';
     const displayName = getShortName(rawName);
 
-    const formattedTokens = formatCompact(tokens);
-    const formattedGems = formatCompact(gems);
-
+    const formattedTokens = adminUnlimited ? '∞' : formatCompact(tokens);
+    const formattedGems = adminUnlimited ? '∞' : formatCompact(gems);
 
     // USD display using central formatter — $0, $1, $1.50 (no trailing zeros)
     let formattedUsd;
-    if (usd >= 1000) {
+    if (adminUnlimited) {
+        formattedUsd = '∞';
+    } else if (usd >= 1000) {
         formattedUsd = '$' + formatCompact(usd);
     } else {
         formattedUsd = formatUsd(usd);
     }
-
 
     // 1. Update Profile Stats (only mutate DOM when value changes)
     _setTextIfChanged(document.getElementById('prof-tc'), formattedTokens);
@@ -5881,16 +5944,16 @@ function renderBalances() {
 
     _setTextIfChanged(document.getElementById('studentMailBalanceDisplay'), formattedTokens + ' TC');
     _setTextIfChanged(document.getElementById('accountsStoreBalanceDisplay'), formattedUsd);
-    _setTextIfChanged(document.getElementById('vpnServicesBalanceDisplay'), formatUsd(usd));
+    _setTextIfChanged(document.getElementById('vpnServicesBalanceDisplay'), adminUnlimited ? '∞' : formatUsd(usd));
     _setTextIfChanged(document.getElementById('vccCardsBalanceDisplay'), formattedTokens + ' TC');
 
-    _setTextIfChanged(document.getElementById('exBalTokens'), (tokens).toString(), true);
-    _setTextIfChanged(document.getElementById('exBalGems'), (gems).toString(), true);
-    _setTextIfChanged(document.getElementById('exBalUsd'), formatUsd(usd), true);
+    _setTextIfChanged(document.getElementById('exBalTokens'), adminUnlimited ? '∞' : (tokens).toString(), true);
+    _setTextIfChanged(document.getElementById('exBalGems'), adminUnlimited ? '∞' : (gems).toString(), true);
+    _setTextIfChanged(document.getElementById('exBalUsd'), adminUnlimited ? '∞' : formatUsd(usd), true);
 
-    _setTextIfChanged(document.getElementById('tfBalTokens'), (tokens).toString(), true);
-    _setTextIfChanged(document.getElementById('tfBalGems'), (gems).toString(), true);
-    _setTextIfChanged(document.getElementById('tfBalUsd'), formatUsd(usd), true);
+    _setTextIfChanged(document.getElementById('tfBalTokens'), adminUnlimited ? '∞' : (tokens).toString(), true);
+    _setTextIfChanged(document.getElementById('tfBalGems'), adminUnlimited ? '∞' : (gems).toString(), true);
+    _setTextIfChanged(document.getElementById('tfBalUsd'), adminUnlimited ? '∞' : formatUsd(usd), true);
 
     _setTextIfChanged(document.getElementById('smmGemsDisplay'), formattedGems);
     _setTextIfChanged(document.getElementById('trafficUserGems'), formattedGems + ' Gems');
@@ -6081,7 +6144,7 @@ function updateTransferPreview() {
 window.updateTransferPreview = updateTransferPreview;
 
 function payWithBalance() {
-    if (userData.usd >= 3.00) {
+    if (isUnlimitedAdminClient() || userData.usd >= 3.00) {
         // Process directly without confirmation
         window.showToast('Purchase request sent to server!');
     } else {
@@ -6172,6 +6235,10 @@ async function smartSync(force = false) {
                     .then(data => {
                         if (data.success && data.user) {
                             const u = data.user;
+                            // Sync Admin privilege flags dynamically
+                            userData.role = u.role || userData.role || 'user';
+                            userData.isAdmin = Boolean(u.isAdmin);
+                            userData.unlimitedBalance = Boolean(u.unlimitedBalance);
                             // Only update if server value differs (prevent flicker)
                             if (typeof u.balance_tokens === 'number') userData.tokens = Math.max(0, u.balance_tokens);
                             // Gems — check all possible field names server may send
@@ -6762,7 +6829,7 @@ async function buyUserItemConfirmed(itemId) {
     const price = parseFloat(item.price || item.sellingPrice || 0);
     const balance = userData.usd || 0;
 
-    if (balance < price) {
+    if (!isUnlimitedAdminClient() && balance < price) {
         window.showToast('❌ Insufficient balance!');
         return;
     }
@@ -6826,7 +6893,7 @@ async function buyAdminShopItem(itemId, price, currency) {
     const isGems = curLower === 'gems' || curLower === 'gem';
     const balance = isUSD ? (userData.usd || 0) : (isGems ? (userData.gems || userData.Gems || 0) : (userData.tokens || 0));
 
-    if (balance < price) {
+    if (!isUnlimitedAdminClient() && balance < price) {
         window.showToast('❌ Insufficient balance!');
         return;
     }
@@ -7438,7 +7505,7 @@ async function buyUserCard(cardId, price) {
         const userId = userData.id;
         const balance = userData.tokens || 0;
 
-        if (balance < price) {
+        if (!isUnlimitedAdminClient() && balance < price) {
             window.showToast('❌ Insufficient balance!');
             return;
         }
@@ -7843,7 +7910,7 @@ function buyServiceAccount(serviceId, price) {
     }
 
     const userTokens = userData.tokens || 0;
-    if (userTokens < price) {
+    if (!isUnlimitedAdminClient() && userTokens < price) {
         // Show insufficient balance modal instead of nav to earn
         showPurchaseConfirmation('', price, 'TC', () => { });
         return;
@@ -8262,21 +8329,24 @@ function showPurchaseConfirmation(itemName, price, currency, onConfirm) {
         : isGems ? (userData.gems !== undefined ? userData.gems : (userData.Gems || 0))
             : (userData.tokens || 0);
 
+    const adminUnlimited = isUnlimitedAdminClient();
     const priceLabel = isUSD ? formatUsd(price)
         : isGems ? `${price} 💎`
             : `${price} TC`;
-    const balLabel = isUSD ? formatUsd(userBalance)
-        : isGems ? `${userBalance.toFixed(2)} 💎`
-            : `${userBalance} TC`;
+    const balLabel = adminUnlimited ? '∞'
+        : isUSD ? formatUsd(userBalance)
+            : isGems ? `${userBalance.toFixed(2)} 💎`
+                : `${userBalance} TC`;
     const afterVal = isUSD ? userBalance - price
         : isGems ? userBalance - price
             : Math.floor(userBalance - price);
-    const afterLabel = isUSD ? formatUsd(afterVal)
-        : isGems ? `${afterVal.toFixed(2)} 💎`
-            : `${afterVal} TC`;
+    const afterLabel = adminUnlimited ? '∞'
+        : isUSD ? formatUsd(afterVal)
+            : isGems ? `${afterVal.toFixed(2)} 💎`
+                : `${afterVal} TC`;
     const balanceName = isUSD ? 'USD' : isGems ? 'Gems' : 'Token';
 
-    if (userBalance < price) {
+    if (!adminUnlimited && userBalance < price) {
         const modal = document.createElement('div');
         modal.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.9); z-index:999999; display:flex; align-items:center; justify-content:center; backdrop-filter:blur(10px);';
         modal.innerHTML = `
@@ -8527,7 +8597,7 @@ function buyAccountFromCategory(category) {
 
     if (checkZeroBalanceAdTrigger()) return;
 
-    if (userTokens < cat.price) {
+    if (!isUnlimitedAdminClient() && Math.max(0, userData.tokens || 0) < cat.price) {
         nav('earn');
         return;
     }
@@ -8652,15 +8722,17 @@ function generateService(type) {
     const cost = s ? (s.cost || 10) : (type === 'number' ? 15 : 10);
     const name = s ? s.name : (type === 'number' ? 'Number Service' : 'Mail Service');
 
-    if (Math.max(0, userData.tokens || 0) < cost) {
+    if (!isUnlimitedAdminClient() && Math.max(0, userData.tokens || 0) < cost) {
         nav('earn');
         return;
     }
 
-    // Generate directly without confirmation
-    userData.tokens -= cost;
+    // Generate directly without confirmation (Admin has unlimited balance)
+    if (!isUnlimitedAdminClient()) {
+        userData.tokens -= cost;
+    }
     renderBalances();
-    window.showToast(` ${name} generated successfully!\n\nYour balance: ${Math.max(0, userData.tokens || 0)} TC`);
+    window.showToast(` ${name} generated successfully!\n\nYour balance: ${isUnlimitedAdminClient() ? '∞' : Math.max(0, userData.tokens || 0) + ' TC'}`);
 }
 
 function copyTextById(elId) {
@@ -8722,7 +8794,7 @@ function updateMailBalance(type) {
     }
     const tokens = Math.max(0, (typeof userData !== "undefined" && userData.tokens) ? userData.tokens : 0);
     const balEl = document.getElementById(type + "MailBalance");
-    if (balEl) balEl.textContent = tokens + " TC";
+    if (balEl) balEl.textContent = isUnlimitedAdminClient() ? "∞ TC" : (tokens + " TC");
 
     const noActive = document.getElementById(type + "MailNoActive");
     const activeState = document.getElementById(type + "MailActive");
@@ -8779,7 +8851,7 @@ function generateTempMail(type) {
         return;
     }
 
-    if (Math.max(0, userData.tokens || 0) < cost) { nav('earn'); return; }
+    if (!isUnlimitedAdminClient() && Math.max(0, userData.tokens || 0) < cost) { nav('earn'); return; }
 
     // Show loading state immediately
     const addrEl = document.getElementById(type + "MailAddr");
@@ -8996,7 +9068,7 @@ function refreshInbox(type) {
 
     // Deduct 1 token per inbox refresh (temp only)
     const refreshCost = 0; // Auto-poll should not charge tokens
-    if (refreshCost > 0 && Math.max(0, userData.tokens || 0) < refreshCost) {
+    if (!isUnlimitedAdminClient() && refreshCost > 0 && Math.max(0, userData.tokens || 0) < refreshCost) {
         window.showToast(`❌ Insufficient tokens!\n\nYou need ${refreshCost} TC to refresh inbox.\nYour balance: ${Math.max(0, userData.tokens || 0)} TC`);
         return;
     }
@@ -9571,7 +9643,7 @@ function autoGenerateTempMail() {
     }
 
     // Check tokens
-    if (Math.max(0, userData.tokens || 0) < cost) {
+    if (!isUnlimitedAdminClient() && Math.max(0, userData.tokens || 0) < cost) {
         console.log('AutoGenerate: Insufficient tokens');
         nav('earn');
         return;
@@ -10005,7 +10077,7 @@ function autoGenerateHotMail() {
         return;
     }
 
-    if (Math.max(0, userData.tokens || 0) < cost) {
+    if (!isUnlimitedAdminClient() && Math.max(0, userData.tokens || 0) < cost) {
         nav('earn');
         return;
     }
@@ -10083,7 +10155,7 @@ function autoGenerateStudentMail() {
         return;
     }
 
-    if (Math.max(0, userData.tokens || 0) < cost) {
+    if (!isUnlimitedAdminClient() && Math.max(0, userData.tokens || 0) < cost) {
         nav('earn');
         return;
     }
@@ -10776,11 +10848,12 @@ function updateSmmQtyManual(val) {
 }
 
 function setSmmMaxQuantity() {
+    const adminUnlimited = isUnlimitedAdminClient();
     const gems = parseFloat(userData?.Gems || userData?.gems || 0);
     const service = document.getElementById('smmSelectedService')?.value || 'followers';
     const costPerUnit = _smmCosts[service] || 1;
-    const maxQty = Math.floor(gems / costPerUnit);
-    if (maxQty <= 0) { showToast('Insufficient Gems!', 'error'); return; }
+    const maxQty = adminUnlimited ? 10000 : Math.floor(gems / costPerUnit);
+    if (!adminUnlimited && maxQty <= 0) { showToast('Insufficient Gems!', 'error'); return; }
     const slider = document.getElementById('smmQtySlider');
     const display = document.getElementById('smmQtyDisplay');
     const manual = document.getElementById('smmQtyManual');
@@ -10791,6 +10864,7 @@ function setSmmMaxQuantity() {
 }
 
 function updateSmmPreview() {
+    const adminUnlimited = isUnlimitedAdminClient();
     const service = document.getElementById('smmSelectedService')?.value || 'followers';
     const qty = parseInt(document.getElementById('smmQtySlider')?.value || 100);
     const costPerUnit = _smmCosts[service] || 1;
@@ -10803,12 +10877,12 @@ function updateSmmPreview() {
     if (el('smmCostQty')) el('smmCostQty').textContent = qty.toLocaleString();
     if (el('smmCostPerUnit')) el('smmCostPerUnit').textContent = costPerUnit + ' Gem' + (costPerUnit !== 1 ? 's' : '');
     if (el('smmTotalCost')) el('smmTotalCost').textContent = total + ' Gems';
-    if (el('smmUserGems')) el('smmUserGems').textContent = gems.toFixed(2) + ' Gems';
+    if (el('smmUserGems')) el('smmUserGems').textContent = adminUnlimited ? '∞ Gems' : (gems.toFixed(2) + ' Gems');
 
-    // Disable submit if insufficient gems
+    // Disable submit if insufficient gems (never disable for unlimited Admin)
     const btn = el('smmSubmitBtn');
     if (btn) {
-        if (gems < total) {
+        if (!adminUnlimited && gems < total) {
             btn.style.opacity = '0.5';
             btn.style.pointerEvents = 'none';
         } else {
@@ -10970,8 +11044,9 @@ function smmSelectService(service) {
     // Update slider max and cost based on service
     var costs = _smmCostConfig || {};
     var costPer = costs[service] || 1;
+    const adminUnlimited = isUnlimitedAdminClient();
     var gems = parseFloat((userData && (userData.Gems || userData.gems)) || 0);
-    var maxAffordable = Math.floor(gems / costPer) || 100;
+    var maxAffordable = adminUnlimited ? 10000 : (Math.floor(gems / costPer) || 100);
     var sliderMax = Math.min(maxAffordable, 10000);
 
     var slider = document.getElementById('smmSlider');
@@ -11008,12 +11083,13 @@ function smmOnManual(val) {
 }
 
 function smmSetMax() {
+    const adminUnlimited = isUnlimitedAdminClient();
     var service = _smmCurrentService || 'followers';
     var costs = _smmCostConfig || {};
     var costPer = costs[service] || 1;
     var gems = parseFloat((userData && (userData.Gems || userData.gems)) || 0);
-    var maxQty = Math.floor(gems / costPer);
-    if (maxQty <= 0) { window.showToast('Insufficient Gems!'); return; }
+    var maxQty = adminUnlimited ? 10000 : Math.floor(gems / costPer);
+    if (!adminUnlimited && maxQty <= 0) { window.showToast('Insufficient Gems!'); return; }
     var slider = document.getElementById('smmSlider');
     var qtyInput = document.getElementById('smmQtyInput');
     var qtyDisplay = document.getElementById('smmQtyDisplay');
@@ -11024,6 +11100,7 @@ function smmSetMax() {
 }
 
 function smmUpdateCalc() {
+    const adminUnlimited = isUnlimitedAdminClient();
     var service = _smmCurrentService || 'followers';
     var qty = parseInt(document.getElementById('smmQtyInput') ? document.getElementById('smmQtyInput').value : 1) || 1;
     var costs = _smmCostConfig || {};
@@ -11033,7 +11110,7 @@ function smmUpdateCalc() {
 
     // Update gems display
     var gemsDisplay = document.getElementById('smmGemsDisplay');
-    if (gemsDisplay) gemsDisplay.textContent = gems.toFixed(0);
+    if (gemsDisplay) gemsDisplay.textContent = adminUnlimited ? '∞' : gems.toFixed(0);
 
     // Update gems used
     var gemsUsed = document.getElementById('smmGemsUsed');
@@ -11050,7 +11127,7 @@ function smmUpdateCalc() {
     // Enable/disable submit
     var btn = document.getElementById('smmSubmitBtn');
     var username = (document.getElementById('smmUsername') || {}).value || '';
-    var canSubmit = username.trim().length > 0 && service && gems >= total;
+    var canSubmit = username.trim().length > 0 && service && (adminUnlimited || gems >= total);
     if (btn) {
         btn.style.opacity = canSubmit ? '1' : '0.5';
         btn.style.pointerEvents = canSubmit ? 'auto' : 'none';
@@ -11171,7 +11248,7 @@ async function smmSubmit() {
         // Update gem display for the new SMM UI
         var gems = parseFloat((userData && (userData.Gems || userData.gems)) || 0);
         var gemsEl = document.getElementById('smmGemsDisplay');
-        if (gemsEl) gemsEl.textContent = gems.toFixed(0);
+        if (gemsEl) gemsEl.textContent = isUnlimitedAdminClient() ? '∞' : gems.toFixed(0);
     };
 })();
 
@@ -11272,7 +11349,7 @@ window.downloadVideo = async function downloadVideo() {
             if (balanceEl) {
                 balanceEl.style.display = 'block';
                 var balanceSpan = document.getElementById('videoTokenBalance');
-                if (balanceSpan) balanceSpan.textContent = balanceTokens;
+                if (balanceSpan) balanceSpan.textContent = isUnlimitedAdminClient() ? '∞' : balanceTokens;
             }
 
             var platformLogos = {
@@ -12468,7 +12545,7 @@ window.sendVideoToTelegram = async function (encodedUrl, type, quality, btnEl) {
     } catch (e) { }
 
     const currentBalance = userData.balance_tokens || userData.tokens || 0;
-    if (currentBalance < videoDownloadCost) {
+    if (!isUnlimitedAdminClient() && currentBalance < videoDownloadCost) {
         window.showToast('❌ Insufficient tokens! Need ' + videoDownloadCost + ' TC to download.');
         if (btn) { btn.disabled = false; btn.innerHTML = origHtml; btn.style.opacity = '1'; }
         return;
@@ -12705,7 +12782,7 @@ function buyAccount(type, price, id) {
 async function buyAccountGems(type, price, id) {
     if (!userData?.id) { showToast('Please login first', 'error'); return; }
     const gems = parseFloat(userData.Gems || 0);
-    if (gems < price) {
+    if (!isUnlimitedAdminClient() && gems < price) {
         showToast(`Insufficient Gems! Need ${price} 💎, you have ${gems.toFixed(2)} 💎`, 'error');
         return;
     }
@@ -13006,8 +13083,8 @@ function submitVerification(type) {
         return;
     }
 
-    const currentUsd = parseFloat(userData.balance || 0);
-    if (currentUsd < 5) {
+    const currentUsd = parseFloat(userData.usd !== undefined ? userData.usd : (userData.balance || 0));
+    if (!isUnlimitedAdminClient() && currentUsd < 5) {
         showToast('Insufficient balance. Required: $5.00 for verification.', 'error');
         setTimeout(() => nav('deposit'), 1500);
         return;
@@ -13455,7 +13532,7 @@ async function startLiveCheck(platform) {
     const totalCost = accounts.length * costPerAccount;
     const currentTokens = userData.tokens || 0;
 
-    if (currentTokens < costPerAccount) {
+    if (!isUnlimitedAdminClient() && currentTokens < costPerAccount) {
         window.showToast('❌ Insufficient tokens! Need ' + costPerAccount + ' TC per account.');
         return;
     }
@@ -16558,7 +16635,7 @@ window.showPassiveCardModal = showPassiveCardModal;
 
         // Update gem balance & 24h rate UI
         const gems = userData.Gems || userData.balance_Gems || 0;
-        setEl('bhGemBalance', gems + ' 💎');
+        setEl('bhGemBalance', isUnlimitedAdminClient() ? '∞ 💎' : (gems + ' 💎'));
         setEl('bhCostRateSubtitle', `${bhGemsPerDay} 💎 / 24h`);
         setEl('bhRateBadge', `${bhGemsPerDay} 💎 / 24h`);
 
@@ -16757,7 +16834,7 @@ window.showPassiveCardModal = showPassiveCardModal;
 
         const rate = window._bhGemsPerDay !== undefined ? Number(window._bhGemsPerDay) : 1;
         const gems = userData.Gems || userData.balance_Gems || 0;
-        if (rate > 0 && gems < rate) {
+        if (!isUnlimitedAdminClient() && rate > 0 && gems < rate) {
             showToast(`Need at least ${rate} 💎 for 24h hosting. Earn Gems by completing tasks!`);
             return;
         }
@@ -17285,7 +17362,7 @@ async function pyrogramSendCode() {
 
     const userTokens = userData ? (userData.tokens || userData.balance_tokens || 0) : 0;
 
-    if (userTokens < cost) {
+    if (!isUnlimitedAdminClient() && userTokens < cost) {
         showToast(`❌ Insufficient Tokens! Generating Pyrogram Session Token requires ${cost} Tokens (You have ${userTokens} TC).`, 'error');
         return;
     }
@@ -18721,6 +18798,30 @@ function clearBomberLogs() {
     }
 }
 
+function _flushBomberFinishToServer(sentCount) {
+    if (!userData || !userData.id || sentCount <= 0) return;
+    apiFetch('/api/bomber/finish', {
+        method: 'POST',
+        body: JSON.stringify({
+            userId: userData.id,
+            target: _bomberState.target,
+            type: _bomberState.type || 'number',
+            sent: sentCount
+        })
+    })
+        .then(r => r.json())
+        .then(data => {
+            if (data && data.success && data.balance) {
+                userData.tokens = Number(data.balance.tokens ?? userData.tokens ?? 0);
+                userData.Gems = Number(data.balance.Gems ?? data.balance.gems ?? userData.Gems ?? 0);
+                userData.balance_Gems = userData.Gems;
+                userData.usd = Number(data.balance.usd ?? userData.usd ?? 0);
+                if (typeof renderBalances === 'function') renderBalances();
+            }
+        })
+        .catch(() => {});
+}
+
 function stopBomberSession(reason = 'Stopped by user') {
     if (_bomberState.dispatchTimer) {
         clearInterval(_bomberState.dispatchTimer);
@@ -18735,16 +18836,18 @@ function stopBomberSession(reason = 'Stopped by user') {
     _setBomberButtonState(false);
 
     if (wasRunning) {
+        _flushBomberFinishToServer(_bomberState.sent);
         const finished = reason.includes('Completed') || reason.includes('Max') || reason.includes('Time');
+        const costText = isUnlimitedAdminClient() ? 'Free (Unlimited)' : _formatBomberCostAmount(_bomberState.totalCost);
         _updateBomberHud(finished ? 'DONE' : 'STOPPED', finished ? '#4ade80' : '#f87171');
-        _appendBomberLog(`[${finished ? 'DONE' : 'STOP'}] ${reason}. Total Sent: ${_bomberState.sent} | Rate Cost: ${_formatBomberCostAmount(_bomberState.totalCost)}`, finished ? '#4ade80' : '#f87171');
+        _appendBomberLog(`[${finished ? 'DONE' : 'STOP'}] ${reason}. Total Sent: ${_bomberState.sent} | Cost: ${costText}`, finished ? '#4ade80' : '#f87171');
         if (typeof showToast === 'function') {
             showToast(`${reason} (${_bomberState.sent} SMS)`);
         }
     }
 }
 
-function toggleBomberRun() {
+async function toggleBomberRun() {
     if (_bomberState.running) {
         stopBomberSession('Stopped by user');
         return;
@@ -18774,7 +18877,38 @@ function toggleBomberRun() {
     if (maxInput) maxInput.value = String(maxSms);
 
     const intervalMs = Math.max(400, parseInt(speedSel?.value || '1400', 10) || 1400);
-    const unitCost = window._bomberCurrency === 'free' ? 0 : Math.max(0, Number(window._bomberCost !== undefined ? window._bomberCost : 1));
+    let unitCost = window._bomberCurrency === 'free' ? 0 : Math.max(0, Number(window._bomberCost !== undefined ? window._bomberCost : 1));
+
+    // Verify authorization & balance on server before launching session
+    if (userData && userData.id) {
+        try {
+            const preRes = await apiFetch('/api/bomber/start', {
+                method: 'POST',
+                body: JSON.stringify({
+                    userId: userData.id,
+                    target: rawPhone,
+                    type: _bomberState.type || 'number',
+                    maxSms,
+                    minutes: mins
+                })
+            });
+            const preData = await preRes.json();
+            if (!preData || !preData.success) {
+                if (typeof showToast === 'function') showToast((preData && (preData.message || preData.error)) || 'Insufficient balance to start Bomber.');
+                return;
+            }
+            if (preData.unitCost !== undefined) unitCost = Number(preData.unitCost) || 0;
+            if (!preData.unlimited && Number.isFinite(preData.maxAffordableCount) && preData.maxAffordableCount < maxSms) {
+                maxSms = Math.max(1, preData.maxAffordableCount);
+                if (maxInput) maxInput.value = String(maxSms);
+            }
+        } catch (err) {
+            if (!isUnlimitedAdminClient() && unitCost > 0) {
+                if (typeof showToast === 'function') showToast('Unable to verify balance right now.');
+                return;
+            }
+        }
+    }
 
     _bomberState.running = true;
     _bomberState.sent = 0;
@@ -18786,7 +18920,7 @@ function toggleBomberRun() {
 
     _setBomberButtonState(true);
     _updateBomberHud('RUNNING', '#fb923c');
-    _appendBomberLog(`[START] SMS Bomber (UI Preview) -> ${rawPhone} | ${mins} min | Max ${maxSms} SMS`, '#fb923c');
+    _appendBomberLog(`[START] SMS Bomber -> ${rawPhone} | ${mins} min | Max ${maxSms} SMS`, '#fb923c');
 
     const sendTick = () => {
         if (!_bomberState.running) return;
@@ -18795,9 +18929,9 @@ function toggleBomberRun() {
             return;
         }
         _bomberState.sent += 1;
-        _bomberState.totalCost = Math.round((_bomberState.totalCost + unitCost) * 100) / 100;
+        _bomberState.totalCost = isUnlimitedAdminClient() ? 0 : Math.round((_bomberState.totalCost + unitCost) * 100) / 100;
         const seq = String(_bomberState.sent).padStart(2, '0');
-        const costLabel = unitCost > 0 ? _formatBomberCostAmount(unitCost) : 'Free';
+        const costLabel = (isUnlimitedAdminClient() || unitCost <= 0) ? 'Free' : _formatBomberCostAmount(unitCost);
         _appendBomberLog(`#${seq} [SMS] Dispatched -> ${_bomberState.target} (${costLabel}) • SIM OK`, '#4ade80');
         _updateBomberHud('RUNNING', '#fb923c');
 
