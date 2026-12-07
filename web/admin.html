@@ -4567,12 +4567,12 @@
                         <div>
                             <label class="text-xs text-gray-400 uppercase font-bold block mb-1">Delete After Inactivity</label>
                             <select id="db-inactive-cleanup-days" class="w-full bg-black/30 border border-white/10 rounded-lg p-3 text-white">
+                                <option value="0" selected>Disabled (Never Delete - Recommended)</option>
                                 <option value="7">7 Days</option>
                                 <option value="14">14 Days (2 Weeks)</option>
-                                <option value="30" selected>30 Days (1 Month)</option>
+                                <option value="30">30 Days (1 Month)</option>
                                 <option value="60">60 Days (2 Months)</option>
                                 <option value="90">90 Days (3 Months)</option>
-                                <option value="0">Disabled (Never Delete)</option>
                             </select>
                         </div>
                     </div>
@@ -12532,7 +12532,9 @@
             const backupTime = (document.getElementById('db-auto-time')?.value ||
                 '06:00').trim();
             const keep = parseInt(document.getElementById('db-auto-keep')?.value) || 30;
-            const inactiveCleanupDays = parseInt(document.getElementById('db-inactive-cleanup-days')?.value) ?? 30;
+            const rawInactiveVal = document.getElementById('db-inactive-cleanup-days')?.value;
+            const parsedInactiveVal = (rawInactiveVal !== undefined && rawInactiveVal !== '') ? parseInt(rawInactiveVal, 10) : 0;
+            const inactiveCleanupDays = isNaN(parsedInactiveVal) ? 0 : parsedInactiveVal;
 
             try {
                 const res = await fetch('/api/admin/db/schedule', {

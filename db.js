@@ -2924,43 +2924,10 @@ class Database {
         return false;
     }
 
-    // ==================== AUTO CLEANUP SYSTEM ====================
+    // ==================== AUTO CLEANUP SYSTEM (DISABLED) ====================
     cleanupOldHistory(days = 7) {
-        const cutoff = Date.now() - (days * 24 * 60 * 60 * 1000);
-        let cleanedCount = 0;
-
-        // 1. Clean User History (Purchase, etc.)
-        Object.values(this.data.users).forEach(user => {
-            // Purchase History
-            if (user.purchaseHistory && user.purchaseHistory.length > 0) {
-                const initial = user.purchaseHistory.length;
-                user.purchaseHistory = user.purchaseHistory.filter(h => new Date(h.date).getTime() > cutoff);
-                if (user.purchaseHistory.length < initial) cleanedCount++;
-            }
-
-            // Tasks Done (Optional: maybe keep tasks history longer? User said "history of what they buy/trade")
-            // Not touching tasksDone for now as it tracks completion status.
-        });
-
-        // 2. Clean Global Payments
-        if (this.data.payments) {
-            const initial = this.data.payments.length;
-            this.data.payments = this.data.payments.filter(p => p.createdAt > cutoff);
-            if (this.data.payments.length < initial) cleanedCount++;
-        }
-
-        // 3. Clean Support Tickets (Closed ones older than 7 days)
-        if (this.data.tickets) {
-            this.data.tickets = this.data.tickets.filter(t => {
-                return t.status !== 'closed' || t.createdAt > cutoff;
-            });
-        }
-
-        if (cleanedCount > 0) {
-            this.save();
-            console.log(`[CLEANUP] Removed old history entries (> ${days} days)`);
-        }
-        return cleanedCount;
+        // Auto-deletion disabled: preserve all user purchase history, payments, and tickets indefinitely.
+        return 0;
     }
     
     // ===== BAN CACHE METHODS =====

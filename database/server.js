@@ -1180,7 +1180,7 @@ app.get('/api/admin/db/schedule', (req, res) => {
             backupDays: schedule.backupDays || 1,
             backupTime: schedule.backupTime || '06:00',
             keep: schedule.keep || 30,
-            inactiveCleanupDays: adminSettings.inactiveCleanupDays !== undefined ? adminSettings.inactiveCleanupDays : 30
+            inactiveCleanupDays: adminSettings.inactiveCleanupDays !== undefined ? adminSettings.inactiveCleanupDays : 0
         },
         lastBackupAt: schedule.lastBackupAt || 0,
         nextBackupAt,
@@ -1206,8 +1206,9 @@ app.post('/api/admin/db/schedule', (req, res) => {
         const enabled = req.body.enabled === true;
         const backupDays = Math.max(1, parseInt(req.body.backupDays || schedule.backupDays || 1));
         const backupTime = (req.body.backupTime || '06:00').trim();
-        const keep = Math.max(1, parseInt(req.body.keep || schedule.keep || 30));
-        const inactiveCleanupDays = req.body.inactiveCleanupDays !== undefined ? parseInt(req.body.inactiveCleanupDays) : 30;
+        const rawInactive = req.body.inactiveCleanupDays;
+        const parsedInactive = (rawInactive !== undefined && rawInactive !== null && rawInactive !== '') ? parseInt(rawInactive, 10) : 0;
+        const inactiveCleanupDays = isNaN(parsedInactive) ? 0 : Math.max(0, parsedInactive);
 
         schedule.enabled = enabled;
         schedule.backupDays = backupDays;
@@ -1305,80 +1306,14 @@ app.delete('/api/admin/db/backups/:file', (req, res) => {
     }
 });
 
-// Helper: Clean up user ACTIVITY history older than 7 days
-// IMPORTANT: Only history entries are cleaned. User balance, referrals, gems, USD → NEVER deleted.
+// Helper: Auto-cleanup of user activity history is DISABLED so no user data is ever deleted automatically.
 function _cleanupUserHistory() {
-    const now = Date.now();
-    // Keep general activity logs for 30 days (was 7 days)
-    const thirtyDaysAgo = now - (30 * 24 * 60 * 60 * 1000);
-    let totalRemoved = 0;
-    let usersUpdated = 0;
-
-    // These types are PERMANENT — never auto-deleted
-    const PERMANENT_TYPES = new Set([
-        'referral_reward', 'referral', 'referral_bonus',
-        'deposit', 'withdraw',
-        'purchase', 'service', 'account_purchase',
-        'smm_order', 'traffic_order',
-        'transfer_sent', 'transfer_received',
-        'redeem', 'promo_code'
-    ]);
-
-    Object.values(db.data.users || {}).forEach(user => {
-        if (user.history && Array.isArray(user.history)) {
-            const initialLength = user.history.length;
-            user.history = user.history.filter(h => {
-                // NEVER delete important transaction records
-                if (PERMANENT_TYPES.has((h.type || '').toLowerCase())) return true;
-                // Keep recent activity logs (30 days)
-                const hDate = h.date ? (typeof h.date === 'string' ? new Date(h.date).getTime() : h.date) : 0;
-                return hDate > thirtyDaysAgo;
-            });
-            if (initialLength !== user.history.length) {
-                totalRemoved += (initialLength - user.history.length);
-                usersUpdated++;
-            }
-        }
-    });
-
-    if (totalRemoved > 0) {
-        db.save(true);
-        console.log(`[DB] Cleaned up ${totalRemoved} old activity logs from ${usersUpdated} users (30d+ general activities only).`);
-    }
+    return;
 }
 
-// Helper: Clean up users who have been inactive for configured days to free up storage
+// Helper: Inactive user auto-cleanup is DISABLED so no user accounts or user data are ever deleted automatically.
 function _cleanupInactiveUsers() {
-    try {
-        const adminSettings = db.data.adminSettings || {};
-        const days = adminSettings.inactiveCleanupDays !== undefined ? parseInt(adminSettings.inactiveCleanupDays) : 30;
-        if (days <= 0) return; // 0 means disabled
-
-        const now = Date.now();
-        const threshold = now - (days * 24 * 60 * 60 * 1000);
-        const users = getUsersObj();
-        let deletedCount = 0;
-
-        Object.keys(users).forEach(userId => {
-            const user = users[userId];
-            if (!user) return;
-            // Never delete admin or privileged accounts
-            if (user.role === 'admin' || user.isAdmin || userId === '1' || userId === 'admin' || userId === 'adminVerified') return;
-
-            const lastActive = user.lastActive || user.createdAt || 0;
-            if (lastActive > 0 && lastActive < threshold) {
-                delete users[userId];
-                deletedCount++;
-            }
-        });
-
-        if (deletedCount > 0) {
-            saveUsersObj(users, true);
-            console.log(`[CLEANUP] Automatically deleted ${deletedCount} inactive users (inactive for ${days}+ days) to save storage.`);
-        }
-    } catch (e) {
-        console.error('[CLEANUP] Inactive users cleanup error:', e.message);
-    }
+    return;
 }
 
 // Helper: Clean up old broadcast media files (> 1 hour) — broadcast content already delivered
@@ -1408,46 +1343,20 @@ function _cleanupBroadcastMedia() {
     }
 }
 
-// Helper: Clean up user deposit screenshots older than 7 days (after processing)
+// Deposit screenshots belong to users — NEVER auto-deleted.
 function _cleanupDepositScreenshots() {
-    try {
-        const uploadDir = path.join(__dirname, '..', 'web', 'uploads');
-        if (!fs.existsSync(uploadDir)) return;
-        const files = fs.readdirSync(uploadDir);
-        const now = Date.now();
-        const maxAge = 7 * 24 * 60 * 60 * 1000; // 7 days
-        let count = 0;
-        files.forEach(f => {
-            if (!f.startsWith('dep_')) return;
-            const fullPath = path.join(uploadDir, f);
-            try {
-                const st = fs.statSync(fullPath);
-                if (now - st.mtimeMs > maxAge) {
-                    fs.unlinkSync(fullPath);
-                    count++;
-                }
-            } catch (e) { }
-        });
-        if (count > 0) console.log(`[CLEANUP] Removed ${count} expired deposit screenshots.`);
-    } catch (e) {
-        console.error('[CLEANUP] Deposit screenshot cleanup error:', e.message);
-    }
+    return;
 }
 
-// Helper: Clean up service/admin uploaded icons only if admin explicitly deletes the service
-// NOTE: Admin-uploaded service icons are NEVER auto-deleted. Only manually via admin panel.
-// This function is intentionally a no-op for service icons.
+// Admin-uploaded icons persist until admin deletes the service.
 function _cleanupServiceIcons() {
-    // Admin-uploaded icons persist until admin deletes the service.
-    // Do nothing here — icons are managed by admin only.
+    return;
 }
 
-// IMPORTANT: Only broadcast temp media + deposit screenshots get auto-cleaned.
-// Referrals, service data, user data, admin uploads → NEVER auto-deleted.
+// Only temporary non-user broadcast delivery media (> 1h) is cleaned; all user files & screenshots stay intact.
 function _cleanupUploads() {
     _cleanupBroadcastMedia();
-    _cleanupDepositScreenshots();
-    _cleanupBroadcastNotifications(); // Local broadcast notif file — expire entries after 7 days
+    _cleanupBroadcastNotifications();
 }
 
 // Clean expired entries from local bc_notifications.json (7 day TTL)
@@ -1462,37 +1371,17 @@ function _cleanupBroadcastNotifications() {
             const before = allBcNotifs[uid].length;
             allBcNotifs[uid] = allBcNotifs[uid].filter(n => !n.expiresAt || n.expiresAt > now);
             if (allBcNotifs[uid].length !== before) changed = true;
-            // Remove empty arrays to keep file clean
             if (allBcNotifs[uid].length === 0) delete allBcNotifs[uid];
         }
         if (changed) {
             fs.writeFileSync(bcNotifsPath, JSON.stringify(allBcNotifs), 'utf8');
-            console.log('[CLEANUP] Expired broadcast notifications removed from local file.');
         }
     } catch (e) { /* silent */ }
 }
 
-// Item sales history: only delete completed/rejected after 7 days
-// Active listings, user data, referrals → NEVER deleted automatically
+// Item sales history auto-deletion is DISABLED so user sales/listings are never removed automatically.
 function _cleanupItemSales() {
-    if (!db.data.itemSales) return;
-    const now = Date.now();
-    const sevenDaysAgo = now - (7 * 24 * 60 * 60 * 1000);
-    let removed = 0;
-    const keys = Object.keys(db.data.itemSales);
-    keys.forEach(id => {
-        const sale = db.data.itemSales[id];
-        // Only delete completed/rejected items older than 7 days
-        if ((sale.status === 'sold' || sale.status === 'rejected') && sale.updatedAt < sevenDaysAgo) {
-            delete db.data.itemSales[id];
-            removed++;
-        }
-        // Active/pending listings are NEVER auto-deleted
-    });
-    if (removed > 0) {
-        console.log(`[CLEANUP] Deleted ${removed} completed/rejected item sales (older than 7 days)`);
-        db.save(true);
-    }
+    return;
 }
 
 // Timer: check every minute
@@ -1520,10 +1409,7 @@ setInterval(async () => {
         // Let's check every hour.
         const h = new Date().getHours();
         if (!global._lastHistoryCleanupHour || global._lastHistoryCleanupHour !== h) {
-            _cleanupUserHistory();
-            _cleanupInactiveUsers(); // NEW: Clean up users inactive for 30+ days
-            _cleanupUploads(); // NEW: Periodic uploads cleanup
-            _cleanupItemSales(); // NEW: Daily item sales cleanup
+            _cleanupUploads(); // Only cleans temporary non-user broadcast media
             global._lastHistoryCleanupHour = h;
         }
     } catch (e) {
@@ -14211,250 +14097,23 @@ async function monitorSystemWithAI() {
 // Check every 4 hours
 setInterval(monitorSystemWithAI, 1000 * 60 * 60 * 4);
 
-// --- EXPIRED ITEMS CLEANUP ------------------------------------------------
-// Items that are not sold within 7 days will be removed and seller loses them
+// --- EXPIRED ITEMS CLEANUP (DISABLED) -------------------------------------
+// Disabled so user-submitted marketplace items are never auto-deleted.
 async function cleanupExpiredItems() {
-    const itemSales = db.getItemSales ? db.getItemSales() : (db.data.itemSales || {});
-    if (!itemSales || Object.keys(itemSales).length === 0) return;
-
-    const now = Date.now();
-    const sales = Object.values(itemSales);
-    let expiredCount = 0;
-
-    for (const sale of sales) {
-        // Check if item is approved but not sold, and has expired
-        if (sale.status === 'approved' && sale.expiresAt && sale.expiresAt < now) {
-            const itemName = sale.accountName || sale.customName || sale.itemType || 'Item';
-
-            // Notify seller that item expired
-            if (bot) {
-                const expiredMsg = `⏰ <b>Item Expired</b>\n\nYour item <b>${itemName}</b> was not sold within 7 days and has been removed from the marketplace.\n\n❌ The item has been permanently deleted.\n\nTip: You can submit a new item for sale anytime!`;
-                bot.sendMessage(sale.userId, expiredMsg, { parse_mode: 'HTML' }).catch(e => console.error('Expired item notify error:', e.message));
-            }
-
-            // Delete the expired item
-            if (db.deleteItemSale) {
-                db.deleteItemSale(sale.id);
-            } else {
-                delete db.data.itemSales[sale.id];
-            }
-            expiredCount++;
-
-            console.log(`[CLEANUP] Expired item removed: ${sale.id} - ${itemName}`);
-        }
-    }
-
-    if (expiredCount > 0) {
-        db.save(true);
-        console.log(`[CLEANUP] Removed ${expiredCount} expired items`);
-    }
+    return;
 }
 
-// Run cleanup every 6 hours
-setInterval(cleanupExpiredItems, 1000 * 60 * 60 * 6);
-// Also run on startup
-cleanupExpiredItems();
-
-// --- SUPPORT MESSAGE AUTO-DELETE (2 HOURS IF NO ADMIN REPLY) ---
+// --- SUPPORT MESSAGE AUTO-DELETE (DISABLED) ---
+// Disabled so user support messages are never automatically deleted.
 async function cleanupUnansweredSupportMessages() {
-    try {
-        const users = db.data.users || {};
-        let deletedCount = 0;
-        const now = Date.now();
-
-        for (const userId in users) {
-            const user = users[userId];
-            if (!user.supportMessages || user.supportMessages.length === 0) continue;
-
-            // Keep only messages that are either:
-            // 1. Answered by admin (replyStatus = 'answered')
-            // 2. Not yet 2 hours old (pending messages within 2 hours)
-            const filteredMessages = user.supportMessages.filter(msg => {
-                // If answered by admin, keep it indefinitely
-                if (msg.replyStatus === 'answered') return true;
-
-                // If no TTL set, keep it (shouldn't happen for new messages)
-                if (!msg.ttlDeleteTime) return true;
-
-                // If still within 2 hours, keep it
-                if (now < msg.ttlDeleteTime) return true;
-
-                // Otherwise, mark for deletion
-                deletedCount++;
-                return false;
-            });
-
-            if (filteredMessages.length !== user.supportMessages.length) {
-                user.supportMessages = filteredMessages;
-                await db.updateUser(user);
-            }
-        }
-
-        if (deletedCount > 0) {
-            console.log(`[SUPPORT-CLEANUP] Deleted ${deletedCount} unanswered support messages older than 2 hours`);
-        }
-    } catch (e) {
-        console.error('[SUPPORT-CLEANUP] Error:', e.message);
-    }
+    return;
 }
 
-// Run support message cleanup every hour
-setInterval(cleanupUnansweredSupportMessages, 1000 * 60 * 60);
-// Also run on startup (after 5 seconds delay to ensure DB loaded)
-setTimeout(cleanupUnansweredSupportMessages, 5000);
-
-// --- HISTORY AUTO-DELETE (OLDER THAN 15 DAYS) ---
-// Non-vital history, server logs, broadcast logs, and bot logs older than 15 days are automatically pruned.
+// --- HISTORY AUTO-DELETE (DISABLED) ---
+// Disabled so user history, apiUsageHistory, emailPoolHistory, and assignments are never auto-deleted.
 function cleanupOldHistory() {
-    const users = db.data.users || {};
-    const now = Date.now();
-    // Auto-delete threshold for transient history & logs (15 days as requested)
-    const FIFTEEN_DAYS = 15 * 24 * 60 * 60 * 1000;
-    const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
-    const ONE_DAY = 24 * 60 * 60 * 1000;
-    let modified = false;
-
-    // 1. Cleanup User activity history (keep non-vital logs max 15 days) — NEVER delete purchase/deposit/referral
-    for (const userId in users) {
-        const user = users[userId];
-        if (!user) continue;
-
-        // Cleanup main history — protect important financial transactions
-        if (user.history && Array.isArray(user.history)) {
-            const originalLength = user.history.length;
-            const PROTECTED_TYPES = new Set(['referral_reward', 'referral', 'referral_bonus', 'deposit', 'withdraw', 'purchase', 'service', 'account_purchase', 'smm_order']);
-            user.history = user.history.filter(entry => {
-                // ALWAYS keep protected transaction types
-                if (PROTECTED_TYPES.has((entry.type || '').toLowerCase())) return true;
-                let entryTimestamp = entry.date || entry.timestamp || 0;
-                if (typeof entryTimestamp === 'string') entryTimestamp = new Date(entryTimestamp).getTime();
-                return entryTimestamp > 0 ? (now - entryTimestamp) <= FIFTEEN_DAYS : true;
-            });
-            if (user.history.length !== originalLength) modified = true;
-        }
-
-        // Cleanup apiUsageHistory — 7 days
-        if (user.apiUsageHistory && Array.isArray(user.apiUsageHistory)) {
-            const originalLength = user.apiUsageHistory.length;
-            user.apiUsageHistory = user.apiUsageHistory.filter(entry => {
-                let timestamp = entry.timestamp || entry.date || 0;
-                if (typeof timestamp === 'string') timestamp = new Date(timestamp).getTime();
-                return timestamp > 0 ? (now - timestamp) <= SEVEN_DAYS : true;
-            });
-            if (user.apiUsageHistory.length !== originalLength) modified = true;
-        }
-    }
-
-    // 2. Cleanup Broadcast logs older than 15 days
-    if (db.data.broadcasts && Array.isArray(db.data.broadcasts)) {
-        const origCount = db.data.broadcasts.length;
-        db.data.broadcasts = db.data.broadcasts.filter(b => {
-            const sentAt = b.sentAt || b.createdAt || b.date || 0;
-            let ts = (typeof sentAt === 'string') ? new Date(sentAt).getTime() : sentAt;
-            return ts > 0 ? (now - ts) <= FIFTEEN_DAYS : true;
-        });
-        if (db.data.broadcasts.length !== origCount) modified = true;
-    }
-
-    // 3. Cleanup Server logs older than 15 days
-    if (db.data.serverLogs && Array.isArray(db.data.serverLogs)) {
-        const origCount = db.data.serverLogs.length;
-        db.data.serverLogs = db.data.serverLogs.filter(l => {
-            const timestamp = l.timestamp || l.date || 0;
-            let ts = (typeof timestamp === 'string') ? new Date(timestamp).getTime() : timestamp;
-            return ts > 0 ? (now - ts) <= FIFTEEN_DAYS : true;
-        });
-        if (db.data.serverLogs.length !== origCount) modified = true;
-    }
-
-    // 4. Cleanup Live SMS Bot logs older than 15 days
-    if (db.data.liveSmsBot && db.data.liveSmsBot.bots) {
-        Object.values(db.data.liveSmsBot.bots).forEach(bot => {
-            if (bot.logs && Array.isArray(bot.logs)) {
-                const orig = bot.logs.length;
-                bot.logs = bot.logs.filter(log => {
-                    const match = String(log).match(/\[(.*?)\]/);
-                    if (match && match[1]) {
-                        const ts = new Date(match[1]).getTime();
-                        if (!isNaN(ts) && ts > 0) return (now - ts) <= FIFTEEN_DAYS;
-                    }
-                    return true;
-                });
-                if (bot.logs.length !== orig) modified = true;
-            }
-        });
-    }
-
-    // 5. Cleanup Bot Hosting logs older than 15 days
-    if (db.data.botHosting && db.data.botHosting.bots) {
-        Object.values(db.data.botHosting.bots).forEach(bot => {
-            if (bot.logs && Array.isArray(bot.logs)) {
-                const orig = bot.logs.length;
-                bot.logs = bot.logs.filter(log => {
-                    const match = String(log).match(/\[(.*?)\]/);
-                    if (match && match[1]) {
-                        const ts = new Date(match[1]).getTime();
-                        if (!isNaN(ts) && ts > 0) return (now - ts) <= FIFTEEN_DAYS;
-                    }
-                    return true;
-                });
-                if (bot.logs.length !== orig) modified = true;
-            }
-        });
-    }
-
-    // 6. Cleanup Mail Sessions older than 24h
-    if (db.data.mailSessions) {
-        const initialCount = Object.keys(db.data.mailSessions).length;
-        for (const [sid, session] of Object.entries(db.data.mailSessions)) {
-            const createdAt = session.createdAt || 0;
-            if (now - createdAt > ONE_DAY) {
-                delete db.data.mailSessions[sid];
-            }
-        }
-        if (Object.keys(db.data.mailSessions).length !== initialCount) modified = true;
-    }
-
-    // 7. Cleanup Email Pool History older than 24h
-    if (db.data.emailPoolHistory && Array.isArray(db.data.emailPoolHistory)) {
-        const originalPoolHistLen = db.data.emailPoolHistory.length;
-        db.data.emailPoolHistory = db.data.emailPoolHistory.filter(h => {
-            const assignedAt = h.assignedAt || h.date || h.timestamp || 0;
-            let ts = (typeof assignedAt === 'string') ? new Date(assignedAt).getTime() : assignedAt;
-            return ts > 0 ? (now - ts) <= ONE_DAY : true;
-        });
-        if (db.data.emailPoolHistory.length !== originalPoolHistLen) modified = true;
-    }
-
-    // 8. Recycle Email Pool assignments older than 24h
-    if (db.data.emailPool) {
-        for (const type in db.data.emailPool) {
-            if (Array.isArray(db.data.emailPool[type])) {
-                db.data.emailPool[type].forEach(item => {
-                    const assignedAt = item.assignedAt;
-                    if (assignedAt) {
-                        let ts = (typeof assignedAt === 'string') ? new Date(assignedAt).getTime() : assignedAt;
-                        if (ts > 0 && (now - ts > ONE_DAY)) {
-                            item.assignedTo = null;
-                            item.assignedAt = null;
-                            modified = true;
-                        }
-                    }
-                });
-            }
-        }
-    }
-
-    if (modified) {
-        db.save(true);
-        console.log(`[CLEANUP] Deleted histories & logs older than 15 days.`);
-    }
+    return;
 }
-
-// Check every hour (As requested for the pool logic)
-setInterval(cleanupOldHistory, 1000 * 60 * 60);
-// Also run on startup
-cleanupOldHistory();
 
 // API: Video Downloader - Download Video
 app.post('/api/video-downloader/download', async (req, res) => {

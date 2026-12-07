@@ -2486,7 +2486,7 @@ bot.onText(/\/api/, async (msg) => {
 });
 
 // /admin command - Admin Panel Access
-bot.onText(/\/admin/, async (msg) => {
+bot.onText(/^\/admin(?:@\w+)?(?:\s|$)/i, async (msg) => {
     const chatId = msg.chat.id;
     const userId = msg.from.id;
     const username = msg.from.username || msg.from.first_name || 'Unknown';
@@ -2718,23 +2718,7 @@ bot.on('message', async (msg) => {
     }
 
     // 2. Process text-based commands
-    if (text === 'admin' || text === '/admin') {
-        const adminUrl = getAdminPanelWebUrl();
-        const adminText = `👑 *Admin Control Panel*\n\n` +
-            `Hello Admin! Welcome to the Management Hub.\n\n` +
-            `🚀 *Tap the button below to open the admin panel interface:*`;
-        
-        await bot.sendMessage(chatId, adminText, {
-            parse_mode: 'Markdown',
-            reply_markup: {
-                inline_keyboard: [
-                    [{ text: '🚀 Launch Admin Panel', web_app: { url: adminUrl } }],
-                    [{ text: '🎙️ Live Audio Session Control', callback_data: 'admin_session_menu' }]
-                ]
-            }
-        });
-        return;
-    }
+    // Note: /admin is handled exclusively by bot.onText(/^\/admin.../) above to avoid duplicate replies.
 
     if (text === 'join' || text === '/join') {
         db.data.liveAudio.status = 'Connected';
@@ -4210,32 +4194,7 @@ bot.on('chat_member', async (update) => {
             showMandatoryJoin(userId, membership);
         }
 
-        // ── AUTO-DELETE: If user left both channel AND group → delete account ──
-        // Wait 5 seconds to allow checkMembership to settle
-        setTimeout(async () => {
-            try {
-                const adminIdStr = String(getAdminId() || '');
-                if (String(userId) === adminIdStr) return; // Never delete admin
-
-                // Re-check live membership
-                const freshMembership = await checkMembership(userId);
-                if (!freshMembership.channel && !freshMembership.group) {
-                    console.log(`[AUTO-DELETE] User ${userId} confirmed out of both — deleting account`);
-
-                    // Notify admin before delete
-                    if (adminId) {
-                        bot.sendMessage(adminId,
-                            `🗑 *Auto-Delete Triggered*\n\nUser \`${userId}\` left both channel and group.\nAccount and all data have been deleted.`,
-                            { parse_mode: 'Markdown' }
-                        ).catch(() => {});
-                    }
-
-                    await _fullDeleteUser(String(userId));
-                }
-            } catch (e) {
-                console.error('[AUTO-DELETE] Post-leave check error:', e.message);
-            }
-        }, 5000);
+        // User data is never auto-deleted on leaving channel/group; mandatory join gate handles re-verification.
     } catch (e) {
         // Silently handle errors
         console.error('[chat_member] Error:', e.message);
@@ -5017,16 +4976,7 @@ console.log('📅 Broadcast scheduler started');
 
 
 
-// Auto Cleanup History (Every 24 Hours)
-setInterval(() => {
-    try {
-        console.log('🧹 Running daily cleanup...');
-        const count = db.cleanupOldHistory(7); // Keep 7 days
-        if (count > 0) console.log(`✅ Cleaned up ${count} old records.`);
-    } catch (e) {
-        console.error('❌ Cleanup failed:', e);
-    }
-}, 24 * 60 * 60 * 1000);
+// Auto Cleanup History disabled to preserve all user data permanently.
 
 
 
@@ -5255,130 +5205,13 @@ bot.on('message', (msg) => {
 });
 // ── END Bot Hosting file receiver ────────────────────────────────────────────
 
-// ==================== AUTO DELETE USER ON LEAVE ====================
-// When a user leaves BOTH the required channel AND group,
-// their account and all data are automatically deleted.
-
+// ==================== AUTO DELETE USER ON LEAVE (DISABLED) ====================
+// Disabled: User accounts and data are never automatically deleted.
 async function _checkAndDeleteUserIfLeft(userId) {
-    if (!userId) return;
-    const userIdStr = String(userId);
-
-    // Never delete admin
-    const adminId = getAdminId();
-    if (adminId && userIdStr === String(adminId)) return;
-
-    try {
-        const channel = config.REQUIRED_CHANNEL || config.REQUIRED_CHANNEL_NAME;
-        const group   = config.REQUIRED_GROUP   || config.REQUIRED_GROUP_NAME;
-
-        // If neither channel nor group configured — skip
-        if (!channel && !group) return;
-
-        let inChannel = true; // assume in if not configured
-        let inGroup   = true;
-
-        // Check channel membership
-        if (channel) {
-            try {
-                const m = await bot.getChatMember(channel, userId);
-                inChannel = ['member', 'administrator', 'creator', 'restricted'].includes(m.status);
-            } catch (e) {
-                // If bot can't check, assume still in (don't delete unfairly)
-                inChannel = true;
-            }
-        }
-
-        // Check group membership
-        if (group) {
-            try {
-                const m = await bot.getChatMember(group, userId);
-                inGroup = ['member', 'administrator', 'creator', 'restricted'].includes(m.status);
-            } catch (e) {
-                inGroup = true;
-            }
-        }
-
-        // Only delete if out of BOTH
-        if (!inChannel && !inGroup) {
-            console.log(`[AUTO-DELETE] User ${userId} left both channel and group — deleting account`);
-            await _fullDeleteUser(userIdStr);
-        } else {
-            console.log(`[AUTO-DELETE] User ${userId} still in ${inChannel ? 'channel' : ''}${inChannel && inGroup ? ' and ' : ''}${inGroup ? 'group' : ''} — NOT deleting`);
-        }
-    } catch (e) {
-        console.error('[AUTO-DELETE] Check error for', userId, ':', e.message);
-    }
+    return;
 }
 
 async function _fullDeleteUser(userId) {
-    try {
-        const users = db.data.users || {};
-        if (!users[userId]) return; // already gone
-
-        // 1. Stop any running bot hosting intervals
-        if (global._botHostingIntervals) {
-            Object.keys(global._botHostingIntervals).forEach(botId => {
-                if (db.data.botHosting && db.data.botHosting.bots &&
-                    db.data.botHosting.bots[botId] &&
-                    db.data.botHosting.bots[botId].userId === userId) {
-                    clearInterval(global._botHostingIntervals[botId]);
-                    delete global._botHostingIntervals[botId];
-                }
-            });
-        }
-
-        // 2. Delete bot hosting entries & files
-        if (db.data.botHosting && db.data.botHosting.bots) {
-            const userBots = Object.values(db.data.botHosting.bots)
-                .filter(b => b.userId === userId);
-            for (const b of userBots) {
-                if (b.filePath) {
-                    try { if (fs.existsSync(b.filePath)) fs.unlinkSync(b.filePath); } catch (e) {}
-                }
-                delete db.data.botHosting.bots[b.id];
-            }
-            // Recalculate botCounts
-            if (db.data.botHosting.servers) {
-                db.data.botHosting.servers.forEach(svr => {
-                    svr.botCount = Object.values(db.data.botHosting.bots)
-                        .filter(b => b.serverId === svr.id).length;
-                });
-            }
-            // Clear pending uploads
-            if (db.data.botHosting.pendingUploads) {
-                delete db.data.botHosting.pendingUploads[userId];
-            }
-        }
-
-        // 3. Remove SMM orders
-        if (db.data.smmOrders) {
-            db.data.smmOrders = db.data.smmOrders.filter(o => String(o.userId) !== userId);
-        }
-
-        // 4. Remove deposits
-        if (db.data.deposits) {
-            db.data.deposits = db.data.deposits.filter(d => String(d.userId) !== userId);
-        }
-
-        // 5. Remove support messages
-        if (db.data.supportMessages) {
-            delete db.data.supportMessages[userId];
-        }
-
-        // 6. Remove notifications
-        if (db.data.notifications) {
-            db.data.notifications = db.data.notifications.filter(n => String(n.userId) !== userId);
-        }
-
-        // 7. Delete the user
-        delete users[userId];
-
-        db.save();
-        console.log(`[AUTO-DELETE] User ${userId} fully deleted (left all required chats)`);
-
-    } catch (e) {
-        console.error('[AUTO-DELETE] Delete error for', userId, ':', e.message);
-    }
+    return;
 }
-
 // ==================== END AUTO DELETE USER ON LEAVE ====================
